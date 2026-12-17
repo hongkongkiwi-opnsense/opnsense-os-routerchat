@@ -17,17 +17,21 @@
 - **OPNsense knowledge:** static source-verified brief/playbooks in system prompt; `system.inventory` compact installed-plugin/firmware/status summary; diagnostics/dns/dhcp/routing/vpn/nat read packs
 - **Implemented tools (v0.2.0):**
   - Read: `system.status`, `system.inventory`, `firmware.info`, `firmware.status`, `services.list`, `interfaces.overview`, `interfaces.vlans.list`, `interfaces.assignment.list`, `firewall.rules.list`, `firewall.rule.get`, `firewall.aliases.list`, `firewall.port_forwards.list`, `firewall.source_nat.list`, `diagnostics.dns_reverse_lookup`, `diagnostics.arp_list`, `diagnostics.ndp_list`, `diagnostics.route_table`, `diagnostics.firewall_log`, `diagnostics.system_health_reports`, `diagnostics.system_health`, `dns.host_overrides.list`, `dhcp.kea_leases4.list`, `dhcp.kea_leases6.list`, `dhcp.isc_leases4.list`, `dhcp.kea_subnets4.list`, `dhcp.kea_reservations4.list`, `routing.static_routes.list`, `routing.gateway_status`, `wireguard.servers.list`, `wireguard.clients.list`
-  - Write plans: `firewall.rule.create/toggle/delete`, `firewall.filter.apply`, `firewall.alias.create`, `interfaces.vlan.create`, `dns.host_override.create`, `routing.static_route.create`, `firewall.port_forward.create`, `dhcp.kea_reservation4.create`
-  - Meta: `plan.finalize`, `artifact.create` (mermaid/topology/chart/metrics/table/diff/markdown; available in Ask)
+  - Write plans: `firewall.rule.create/toggle/delete`, `firewall.filter.apply`, `firewall.alias.create`, `interfaces.vlan.create`, `dns.host_override.create`, `routing.static_route.create`, `firewall.port_forward.create`, `dhcp.kea_reservation4.create`, `mcp.call_tool`
+  - Read extensions/memory: `mcp.list_tools`, `skill.load`, `memory.search`
+  - Meta: `plan.finalize`, `artifact.create` (mermaid/topology/chart/metrics/table/diff/markdown; available in Ask), `memory.save` (Ask+Configure)
 - **Harness:** own typed Rust tool registry + plan engine (no embedded fx/shell); borrowed context-compaction/skills/artifact patterns
-- **UI:** SvelteKit 2 / Svelte 5 static SPA (`ui/`, base `/routerchat`): chat, streaming SSE, plan cards, tool cards, artifact drawer + strip for Mermaid/topology/ECharts/metrics cards/table/diff/markdown/JSON, auto-open visual artifacts, settings (providers/catalog/Jev/outbound proxy/token savers/notes/voice), activity, browser dictation + TTS
+- **UI:** SvelteKit 2 / Svelte 5 static SPA (`ui/`, base `/routerchat`): chat, streaming SSE, plan cards, tool cards, artifact drawer + strip for Mermaid/topology/ECharts/metrics cards/table/diff/markdown/JSON, auto-open visual artifacts, attachments (picker/drop/paste/preview), server/browser dictation + TTS, Live voice loop, Settings (soul, token savers, retention, skills, memory, MCP, providers/catalog/Jev/audio/proxy/notes/voice), activity, responsive/mobile layout
+- **Extensions & voice:** MCP Streamable HTTP servers (encrypted token, plan-gated `mcp.call_tool`), built-in/custom skills (`skill.load`), memory local SQLite default + Mem0 v3/Zep v4 (auto-recall, `memory.search`/`memory.save`), server STT/TTS (OpenAI-compatible, encrypted tokens), Live mode (VAD→STT→chat→TTS)
+- **Attachments:** image/file upload + authenticated preview/download; text extraction (redacted/capped) and genai vision Binary parts; up to 10 per message, 16 MiB default, stale uploads expire 24h
+- **SOUL/router safety:** root `SOUL.md` + Settings override; connectivity-sensitive writes auto-escalate to high-risk; retention prunes conversations/messages/tool calls/audit/attachments while protecting active plans; 5 MiB log rotation
 - **Packaging:** `scripts/build-freebsd.sh` (native/cross), `scripts/build-ui.sh`, `scripts/build-pkg.sh` + `scripts/make_pkg.py` (cross-platform pkgng .pkg + .sha256)
-- **Roadmap:** streaming provider transport, interface assignment/DHCP subnet/WLAN/firmware/WireGuard/OpenVPN/IPsec write packs, UniFi/Omada WiFi controllers, OAuth/IAM connectors, server STT/TTS, image attachments/vision, live derived topology/metrics tools, dynamic skills/MCP behind approval, crash-surviving auto-revert watchdog, live VM validation
+- **Roadmap:** streaming provider transport, interface assignment/DHCP subnet/WLAN/firmware/WireGuard/OpenVPN/IPsec writes, UniFi/Omada controllers, OAuth/IAM connectors, vector RAG KB + web search, conversation export/regenerate/branching, browser realtime duplex voice, subagents/scheduled monitors, MCP resources, crash-surviving auto-revert watchdog, live VM validation
 
 ## Build / Deploy
 - `sh scripts/build-ui.sh` — build SPA into `ui/build`
 - `sh scripts/build-freebsd.sh` — build `routerchatd` (native on FreeBSD; cross-compiles with cached sysroot elsewhere)
 - `sh scripts/build-pkg.sh` — stage + scripts/make_pkg.py → `dist/os-routerchat-<ver>.pkg` (+ `.sha256`), works on macOS/Linux/FreeBSD
 - `sh scripts/deploy.sh root@<opnsense-ip>` — sync plugin + binary + SPA, reload
-- `./scripts/dev-check.sh` — PHP lint, shell/XML/JSON, 73 Rust tests, UI check+build, Python suites (packaging/templates/ctl/pkg builder)
+- `./scripts/dev-check.sh` — PHP lint, shell/XML/JSON, 97 Rust tests, UI check+build, Python suites (packaging/templates/ctl/pkg builder)
 - Install via `opnsense-packages` signed repo once a `v*` release exists.

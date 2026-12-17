@@ -65,6 +65,29 @@ outbound proxy support, and cross-platform `.pkg` preparation.
   `rc.conf.d` (`ROUTERCHAT_PROXY`), never into `config.toml`; Settings UI saves
   it via the model API.
 
+### Chat input, extensions, voice & router safety (same 0.2.0 pass)
+- **Image/file attachments:** `0002_attachments.sql`, base64 upload + authenticated
+  blob endpoint, text extraction/redaction/caps, raster-image vision parts in
+  genai, generic binary metadata, composer picker/drop/paste/preview, message
+  thumbnails/downloads, retention cleanup.
+- **MCP servers:** `mcp.rs` Streamable-HTTP JSON-RPC client (JSON/SSE), encrypted
+  bearer tokens, server CRUD/test API + Settings card, `mcp.list_tools` read and
+  plan-gated `mcp.call_tool` executed only by PlanEngine.
+- **Skills/playbooks:** built-in playbooks + custom skills, prompt index,
+  `skill.load`, CRUD API + Settings UI.
+- **Memory:** `0003_memories.sql` local default with tokenized search; Mem0 v3
+  and Zep v4 adapters (encrypted tokens, local fallback), auto-recall prompt
+  injection, `memory.search`/`memory.save`, Settings UI, local list/delete.
+- **Server STT/TTS + Live mode:** OpenAI-compatible audio service/endpoints with
+  encrypted tokens, presets, validation and test playback; dictation/read-aloud
+  prefer server providers; separate Live voice loop (VAD → STT → chat → TTS)
+  gated on configured STT+TTS; responsive/mobile CSS pass.
+- **SOUL.md + router self-preservation:** compiled soul/override setting,
+  automatic high-risk escalation for connectivity-sensitive writes, stronger
+  prompt guardrails, retention/log rotation (5 MiB) and storage stats/prune UI.
+- `docs/chat-product-review.md` competitive survey vs Open WebUI, LibreChat,
+  LobeChat, Jan, AnythingLLM, OpenCode and fx.
+
 ### Packaging / CI / docs
 - New `scripts/make_pkg.py`: cross-platform pkgng builder (zstd ustar, compact +
   full manifests, `2$` BLAKE2b base32 checksums, install/deinstall scripts,

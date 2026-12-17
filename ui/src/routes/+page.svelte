@@ -11,7 +11,7 @@
   } from '$lib/api';
   import { app, displayModelName, formatTime } from '$lib/state.svelte';
   import { ConversationStream } from '$lib/events';
-  import { speakText, speechOutputSupported } from '$lib/audio';
+  import { speakText, speakableText, speechOutputSupported, serverStt, serverTts, recordUtterance, stopSpeaking } from '$lib/audio';
   import type {
     Conversation,
     ConversationDetail,
@@ -42,7 +42,8 @@
     AlertTriangle,
     ChevronDown,
     ChevronUp,
-    Layers
+    Layers,
+    Mic
   } from 'lucide-svelte';
 
   let currentId = $derived(page.url.searchParams.get('c') || '');
@@ -71,9 +72,19 @@
   let stream: ConversationStream | null = null;
   let loadSeq = 0;
   let tokenReady = $state(false);
+  let audioStatus = $state<{ stt_enabled: boolean; tts_enabled: boolean }>({ stt_enabled: false, tts_enabled: false });
+  let liveMode = $state(false);
+  let liveStatus = $state('');
+  let liveError = $state('');
+  let liveReply = '';
+  let liveTurnResolve: (() => void) | null = null;
+  let liveGeneration = 0;
+  let liveAbort: AbortController | null = null;
+  let liveAudioEl: HTMLAudioElement | null = null;
 
   onMount(() => {
     app.init();
+    return () => stopLive();
   });
 
   let hasUsableProvider = $derived(
@@ -85,6 +96,7 @@
   $effect(() => {
     app.init();
     tokenReady = Boolean(app.token);
+    if (tokenReady) void loadAudioStatus();
   });
 
   $effect(() => {
@@ -122,10 +134,129 @@
     }
     void openConversation(id);
     return () => {
+      stopLive();
       stream?.stop();
       stream = null;
     };
   });
+
+  async function loadAudioStatus() {
+    try {
+      const res = await api<{ stt_enabled: boolean; tts_enabled: boolean }>('/audio/status');
+      audioStatus = {
+        stt_enabled: Boolean(res.stt_enabled),
+        tts_enabled: Boolean(res.tts_enabled)
+      };
+    } catch {
+      // audio status is optional
+    }
+  }
+
+  function stopLive() {
+    liveMode = false;
+    liveGeneration += 1;
+    liveStatus = '';
+    stopSpeaking();
+    liveAbort?.abort();
+    liveAbort = null;
+    if (liveAudioEl) {
+      liveAudioEl.pause();
+      liveAudioEl = null;
+    }
+    liveTurnResolve?.();
+    liveTurnResolve = null;
+  }
+
+  async function startLive() {
+    if (liveMode) {
+      stopLive();
+      return;
+    }
+    if (!currentId || !conversation) {
+      app.toast('Open or start a conversation before using Live mode.', 'info');
+      return;
+    }
+    await loadAudioStatus();
+    if (!audioStatus.stt_enabled || !audioStatus.tts_enabled) {
+      app.toast(
+        'Configure and enable server STT and TTS in Settings → Server STT & TTS before using Live mode.',
+        'error'
+      );
+      return;
+    }
+    liveMode = true;
+    liveError = '';
+    liveStatus = 'Listening…';
+    liveAbort?.abort();
+    liveAbort = new AbortController();
+    const gen = ++liveGeneration;
+    const signal = liveAbort.signal;
+    void liveLoop(gen, signal);
+  }
+
+  async function liveLoop(gen: number, signal: AbortSignal) {
+    while (liveMode && gen === liveGeneration) {
+      try {
+        liveStatus = 'Listening…';
+        const blob = await recordUtterance({ maxWaitMs: 15000, maxSpeechMs: 18000, silenceMs: 900, signal });
+        if (!liveMode || gen !== liveGeneration || signal.aborted) break;
+        if (!blob.size || blob.size < 1000) continue;
+        liveStatus = 'Transcribing…';
+        const transcript = await serverStt(blob, app.voice.language);
+        if (!liveMode || gen !== liveGeneration) break;
+        if (!transcript) continue;
+        liveStatus = 'Thinking…';
+        liveReply = '';
+        const done = new Promise<void>((resolve) => {
+          liveTurnResolve = resolve;
+        });
+        const ok = await sendMessage(transcript);
+        if (!ok) {
+          liveTurnResolve = null;
+          throw new Error('Could not send the transcript to the conversation.');
+        }
+        await Promise.race([done, new Promise<void>((resolve) => setTimeout(resolve, 120_000))]);
+        liveTurnResolve = null;
+        if (!liveMode || gen !== liveGeneration) break;
+        if (liveReply) {
+          liveStatus = 'Speaking…';
+          await speakReplyAudio(liveReply);
+        }
+      } catch (e) {
+        if (!liveMode || gen !== liveGeneration) break;
+        liveError = errorMessage(e);
+        app.toast(liveError, 'error');
+        break;
+      }
+    }
+    if (liveMode && gen === liveGeneration) {
+      liveMode = false;
+      liveStatus = '';
+    }
+  }
+
+  async function speakReplyAudio(markdown: string): Promise<void> {
+    const clean = speakableText(markdown);
+    if (!clean) return;
+    if (!audioStatus.tts_enabled) {
+      if (!speakText(markdown)) throw new Error('Speech output is not available');
+      return;
+    }
+    const blob = await serverTts(clean);
+    const url = URL.createObjectURL(blob);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const audio = new Audio(url);
+        liveAudioEl = audio;
+        audio.onended = () => resolve();
+        audio.onerror = () => reject(new Error('TTS audio playback failed'));
+        void audio.play().catch((e) => reject(e as Error));
+      });
+    } finally {
+      liveAudioEl = null;
+      URL.revokeObjectURL(url);
+    }
+  }
 
   async function loadProviders() {
     try {
@@ -308,8 +439,9 @@
         break;
       case 'message_completed':
         streamingText = String(event.content ?? streamingText);
-        if (app.voice.autoSpeak && app.voice.ttsEnabled && event.content) {
-          speakText(String(event.content));
+        liveReply = String(event.content ?? liveReply);
+        if (!liveMode && app.voice.autoSpeak && app.voice.ttsEnabled && event.content) {
+          void speakReply(String(event.content));
         }
         break;
       case 'turn_completed':
@@ -319,12 +451,16 @@
         liveTools = [];
         if (event.plan_id) await refreshPlan(String(event.plan_id));
         await syncConversation();
+        liveTurnResolve?.();
+        liveTurnResolve = null;
         window.dispatchEvent(new Event('routerchat:conversations-changed'));
         break;
       case 'turn_error':
         streaming = false;
         liveTools = [];
         loadError = String(event.error || 'The turn failed.');
+        liveTurnResolve?.();
+        liveTurnResolve = null;
         app.toast(loadError, 'error');
         void syncConversation();
         break;
@@ -465,7 +601,16 @@
     };
   }
 
-  function speakReply(text: string) {
+  async function speakReply(text: string) {
+    if (audioStatus.tts_enabled) {
+      try {
+        await speakReplyAudio(text);
+        return;
+      } catch (e) {
+        app.toast(errorMessage(e), 'error');
+        return;
+      }
+    }
     if (!speechOutputSupported()) {
       app.toast('Speech output is not supported in this browser.', 'error');
       return;
@@ -556,6 +701,7 @@
       disabled={!app.token || quickBusy}
       streaming={busy}
       conversationId=""
+      serverSttEnabled={audioStatus.stt_enabled}
       placeholder="Describe what you want to know or change on the firewall…"
     />
   {:else}
@@ -603,6 +749,20 @@
             <Wrench size={13} /> Configure
           </button>
         </div>
+        <button
+          class="btn btn-sm"
+          class:btn-danger={liveMode}
+          onclick={() => void startLive()}
+          title={
+            audioStatus.stt_enabled && audioStatus.tts_enabled
+              ? liveMode
+                ? 'Stop live voice conversation'
+                : 'Start live voice conversation (STT → chat → TTS)'
+              : 'Configure server STT and TTS in Settings → Server STT & TTS first'
+          }
+        >
+          <Mic size={13} /> {liveMode ? 'Stop live' : 'Live'}
+        </button>
         {#if artifacts.length > 0}
           <button class="btn btn-sm" onclick={() => (selectedArtifact = artifacts[artifacts.length - 1])}>
             <Layers size={13} /> Artifacts ({artifacts.length})
@@ -620,6 +780,16 @@
         </button>
       </div>
     </div>
+
+    {#if liveMode}
+      <div class="live-bar" role="status" aria-live="polite">
+        <span class="live-dot"></span>
+        <strong>Live voice</strong>
+        <span class="small">{liveStatus}</span>
+        {#if liveError}<span class="small" style="color: var(--danger)">{liveError}</span>{/if}
+        <button class="btn btn-sm btn-danger" onclick={stopLive}>Stop</button>
+      </div>
+    {/if}
 
     {#if artifacts.length > 0}
       <div class="artifact-strip" aria-label="Conversation artifacts">
@@ -713,9 +883,10 @@
 
     <Composer
       send={(text, attachmentIds) => sendMessage(text, attachmentIds)}
-      disabled={loading || !conversation}
+      disabled={loading || !conversation || liveMode}
       streaming={busy}
       conversationId={currentId}
+      serverSttEnabled={audioStatus.stt_enabled}
       placeholder={
         conversation?.mode === 'configure'
           ? 'Describe the change you want; it becomes an approvable plan…'

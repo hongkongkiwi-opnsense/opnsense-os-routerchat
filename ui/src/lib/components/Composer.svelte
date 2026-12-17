@@ -2,7 +2,7 @@
   import { app } from '$lib/state.svelte';
   import { uploadAttachment, fetchAttachmentBlob, errorMessage } from '$lib/api';
   import type { AttachmentMeta } from '$lib/types';
-  import { startDictation, speechInputSupported, type DictationHandle } from '$lib/audio';
+  import { startDictation, speechInputSupported, serverStt, recordUtterance, type DictationHandle } from '$lib/audio';
   import { Send, Mic, MicOff, Paperclip, X } from 'lucide-svelte';
 
   type ComposerAttachment = AttachmentMeta & { previewUrl?: string };
@@ -12,13 +12,15 @@
     disabled = false,
     streaming = false,
     placeholder = 'Message RouterChat…',
-    conversationId = ''
+    conversationId = '',
+    serverSttEnabled = false
   }: {
     send: (text: string, attachmentIds?: string[]) => Promise<boolean> | boolean;
     disabled?: boolean;
     streaming?: boolean;
     placeholder?: string;
     conversationId?: string;
+    serverSttEnabled?: boolean;
   } = $props();
 
   let text = $state('');
@@ -34,6 +36,7 @@
   let micSupported = $state(true);
   let previousConversation = '';
   let uploadSeq = 0;
+  let recordingServer = $state(false);
 
   $effect(() => {
     micSupported = speechInputSupported();
@@ -159,7 +162,39 @@
     }
   }
 
+  const canDictate = $derived(
+    !disabled && !streaming && (serverSttEnabled || micSupported)
+  );
+
+  async function toggleServerDictation() {
+    if (recordingServer) {
+      recordingServer = false;
+      return;
+    }
+    recordingServer = true;
+    try {
+      const blob = await recordUtterance({ maxWaitMs: 12000, maxSpeechMs: 20000, silenceMs: 900 });
+      if (!blob.size) {
+        app.toast('No speech detected.', 'info');
+        return;
+      }
+      const transcript = await serverStt(blob, app.voice.language);
+      if (transcript) {
+        text = text.trim() ? `${text.trim()} ${transcript}` : transcript;
+        textarea?.focus();
+      }
+    } catch (e) {
+      app.toast((e as Error).message || 'Server dictation failed', 'error');
+    } finally {
+      recordingServer = false;
+    }
+  }
+
   function toggleMic() {
+    if (serverSttEnabled) {
+      void toggleServerDictation();
+      return;
+    }
     if (listening) {
       dictation?.stop();
       dictation = null;
@@ -260,22 +295,28 @@
         </button>
         <button
           class="btn btn-ghost btn-icon"
-          class:mic-listening={listening}
-          aria-label={listening ? 'Stop dictation' : 'Start dictation'}
+          class:mic-listening={listening || recordingServer}
+          aria-label={listening || recordingServer ? 'Stop dictation' : 'Start dictation'}
           title={
-            !micSupported
-              ? 'Browser speech input is not supported here'
-              : listening
-                ? 'Stop dictation'
-                : 'Dictate a message (browser speech recognition)'
+            serverSttEnabled
+              ? recordingServer
+                ? 'Stop recording'
+                : 'Dictate a message (server STT)'
+              : !micSupported
+                ? 'Browser speech input is not supported here'
+                : listening
+                  ? 'Stop dictation'
+                  : 'Dictate a message (browser speech recognition)'
           }
           onclick={toggleMic}
-          disabled={disabled || streaming || !micSupported}
+          disabled={!canDictate}
         >
-          {#if listening}<MicOff size={16} /><!-- keep accessible -->{:else}<Mic size={16} />{/if}
+          {#if listening || recordingServer}<MicOff size={16} /><!-- keep accessible -->{:else}<Mic size={16} />{/if}
         </button>
         {#if listening}
           <span class="small muted">Listening… speak your request</span>
+        {:else if recordingServer}
+          <span class="small muted">Recording… speak, then pause</span>
         {/if}
         {#if uploading}
           <span class="small muted"><span class="spinner"></span> Uploading…</span>

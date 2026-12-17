@@ -27,6 +27,21 @@ proxied by lighttpd; PHP mints scoped tokens over a private Unix socket.
     PKCE/token/connector foundations (not wired to providers). Outbound HTTP
     clients go through `build_external_http_client(proxy, no_proxy, timeout)`
     using `NetworkConfig`; provider `config.proxy` overrides the global proxy.
+  - `mcp.rs`, `skills.rs`, `memory.rs`, `attachments.rs`, `audio.rs`: Streamable
+    HTTP MCP client + server CRUD (encrypted bearer token; `mcp.list_tools` read
+    + plan-gated `mcp.call_tool` executed by PlanEngine), built-in/custom skills
+    with prompt index + `skill.load`, local-default memory with optional Mem0/Zep
+    adapters + auto-recall + `memory.search`/`memory.save`, image/text/file
+    attachment storage/extraction/vision context (redacted HTML/plain-text
+    extraction; raster images as genai Binaries), and OpenAI-compatible server
+    STT/TTS with encrypted tokens.
+  - `retention.rs`: retention settings + periodic/on-demand pruning of
+    conversations/messages/tool calls/audit/attachments (active plans protected;
+    orphan vault/snapshot rows; WAL checkpoint); storage stats; log rotation at
+    `server.log_max_bytes` in `main.rs`.
+  - `soul.rs` / root `SOUL.md`: compiled persona + router self-preservation rules,
+    overridable via `soul_md` setting; `security::policy::assess_write_risk`
+    auto-escalates connectivity-sensitive writes to HighRisk.
   - `opnsense/`: thin reqwest 0.13 + rustls/ring client. **No**
     `opnsense-client`/OpenSSL/aws-lc. Typed tool registry chooses endpoints;
     model never supplies URLs/paths. The OPNsense client is direct (never
@@ -50,15 +65,21 @@ proxied by lighttpd; PHP mints scoped tokens over a private Unix socket.
     `proxy`/`no_proxy`; loopback always bypassed.
 - **UI (`ui/`):** SvelteKit 2 + Svelte 5 runes + Vite static build, base path
   `/routerchat`. `state.svelte.ts` holds bootstrap token/scopes/voice/theme;
-  `api.ts` has bearer API + `opnsenseApi()` (session cookie + `X-CSRF-Token`
-  for PHP model API); `events.ts` reads SSE via fetch streaming with
-  `after=lastSeq` reconnect (normalizes CRLF/CR frames). Components: Sidebar,
-  TopBar, MessageList, Markdown (marked + DOMPurify + lazy Mermaid), PlanCard,
-  ToolCallCard, ArtifactPanel (Mermaid/Topology SVG/ECharts/metrics cards/table/
-  diff/markdown/JSON; auto-open + strip for new visual artifacts), Composer
-  (browser Web Speech API dictation; `/caveman` hint), Settings (includes Token
-  savers + outbound proxy), Activity. Token readiness is tracked as a boolean
-  so routine token refresh does not tear down an active stream.
+  `api.ts` has bearer API + attachment upload/blob helpers + `opnsenseApi()`
+  (`X-CSRF-Token` for PHP model API); `events.ts` SSE reconnect normalizes
+  CRLF/CR; `audio.ts` browser dictation/TTS + `serverStt`/`serverTts` +
+  MediaRecorder/energy-VAD `recordUtterance`. Components include Sidebar,
+  TopBar, MessageList, Markdown (DOMPurify; no inline styles; links get
+  noopener/noreferrer), PlanCard, ToolCallCard, ArtifactPanel (Mermaid/
+  Topology/ECharts/metrics/table/diff/markdown/JSON; auto-open + strip),
+  AttachmentList, Composer (upload/picker/drop/paste, server-STT dictation,
+  browser fallback), Settings (Soul, Token savers, Storage & retention,
+  Skills, Memory, MCP servers, providers/catalog/Jev/OAuth, Server STT/TTS,
+  proxy, notes, voice), Activity. Chat page has tokenReady boolean (token
+  refresh must not tear streams), Live voice loop, server-TTS read-aloud
+  preference. CSS has responsive breakpoints 860/640 for mobile: dvh, safe
+  areas, full-width artifact drawer, stacked forms, wrapped cards/toolbars,
+  touch-sized controls and 16px mobile inputs.
 - **PHP plugin (`src/opnsense/mvc/.../RouterChat/`):**
   - `IndexController`: ACL check; mints initial token via `Client` (configd);
     `index.volt` renders a bootstrap `<div data-bootstrap data-csrf>` + fixed
@@ -131,6 +152,26 @@ python3 tests/test_pkg_builder.py
 - **Conversation deletion** deletes artifacts, tool_calls, vault secrets,
   snapshots and change transactions for the conversation's plans in one
   transaction before deleting the conversation (messages/plans cascade).
+- **Attachments** live in `attachments` (conversation FK cascade) with
+  `message_id` link; only validated/unlinked attachments can be sent; text is
+  redacted/delimited and capped (24k/turn), images limited to 6 raster types;
+  file endpoint serves only raster images/plain text inline with `nosniff`;
+  unlinked uploads expire after 24h.
+- **MCP calls are plan-only** from `PlanEngine::approve_and_execute` via
+  `McpApi`; runtime token is encrypted; results redacted. No arbitrary server
+  launch/stdio spawn — HTTP/HTTPS Streamable HTTP only.
+- **Memory/skills** use settings keys `memory` / `custom_skills`; provider
+  tokens encrypted in `secret_vault` (`memory:{provider}`); remote memory errors
+  fall back to local SQLite; built-in skills cannot be deleted/overridden by
+  custom names. `memory.save`/`artifact.create` are Meta tools (not router
+  writes), available in ask.
+- **Audio** config in settings key `audio`; tokens in `audio:stt`/`audio:tts`;
+  server STT/TTS endpoints proxy OpenAI-compatible providers via external HTTP
+  client; disabled providers fail before any network call. Live mode is browser
+  side and requires both STT+TTS enabled.
+- **Retention** settings key `retention`; pruning never removes conversations
+  with pending/approved/executing/awaiting_confirmation plans; deletion helper
+  SQL must stay in sync with `Store::delete_conversation`.
 - **Secret placeholders** are validated in `tools/executor.rs` (`text_arg_ok`
   accepts `{"$secret":...}`); `plan::hash::collect_secret_requirements` lists
   them for the UI; `set_plan_secrets` encrypts in `secret_vault` keyed
@@ -194,10 +235,13 @@ python3 tests/test_pkg_builder.py
 - **Bundled SQLite** (`libsqlite3-sys`) and ring compile C; FreeBSD VM CI has a
   native toolchain. No OpenSSL/aws-lc/cmake dependencies.
 - **Untested live:** OPNsense backup/revert endpoint shapes, local self-signed
-  HTTPS and new v0.2.0 read/write packs (Unbound override, static route, port
+  HTTPS and v0.2.0 read/write packs (Unbound override, static route, port
   forward, Kea reservation, diagnostics) are implemented against core/plugin
-  source and mock tests, not yet verified on a live firewall VM. Validate in a
-  VM before relying on rollback or writes; there is no shell/arbitrary API tool.
+  source and mock tests, not yet verified on a live firewall VM. Similarly MCP,
+  Mem0/Zep memory adapters and server STT/TTS are tested at parser/config/mock
+  level but not against live third-party endpoints in CI. Validate in a VM /
+  staging provider before relying on rollback or writes; there is no
+  shell/arbitrary API tool.
 - **Harness choice:** own typed Rust tool/plan harness (no fx embedding); fx's
   shell/file tools would bypass approval/snapshot safety. See README "Tool
   harness" for borrowed context-compaction/skills ideas.

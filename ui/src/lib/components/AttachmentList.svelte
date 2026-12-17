@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import type { AttachmentMeta } from '$lib/types';
   import { fetchAttachmentBlob, errorMessage } from '$lib/api';
+  import { app } from '$lib/state.svelte';
   import { FileText, Download, Image as ImageIcon, LoaderCircle } from 'lucide-svelte';
 
   let {
@@ -52,7 +53,7 @@
       anchor.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
-      window.dispatchEvent(new CustomEvent('routerchat:toast', { detail: errorMessage(e) }));
+      app.toast(errorMessage(e), 'error');
     }
   }
 

@@ -127,6 +127,7 @@ fn api_routes() -> Router<AppState> {
         .route("/memory/items/{id}", delete(delete_memory_item))
         .route("/memory/test", post(test_memory))
         .route("/audio/config", get(get_audio_config).put(put_audio_config))
+        .route("/audio/status", get(audio_status))
         .route("/audio/stt", post(transcribe_audio))
         .route("/audio/tts", post(synthesize_audio))
         .route("/jev/test", post(test_jev))
@@ -963,6 +964,18 @@ async fn test_memory(
         .await
         .map_err(AppError::Upstream)?;
     Ok(Json(json!({"memories": memories})))
+}
+
+async fn audio_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let config = state.audio.load_settings().await?;
+    Ok(Json(json!({
+        "stt_enabled": config.stt.enabled,
+        "tts_enabled": config.tts.enabled
+    })))
 }
 
 async fn get_audio_config(

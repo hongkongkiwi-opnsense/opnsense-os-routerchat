@@ -39,11 +39,29 @@ RouterChat puts a chat interface on the OPNsense firewall itself. An operator ca
 - **Configure mode:** write tools never execute during planning. They become plan steps with previews, risk tiers, validation, a SHA-256 approval hash, a pre-change snapshot, sequential execution and rollback.
 - **High-risk changes** require typed confirmation and arm an auto-revert timer: unless the operator clicks **Keep changes**, the previous configuration is restored automatically.
 - **Rich output:** sanitized markdown, code blocks, inline Mermaid diagrams and a typed `artifact.create` tool for Mermaid diagrams, topology maps, ECharts charts, metrics cards, tables, unified diffs and markdown reports. New visual artifacts open automatically and stay available in an artifact strip.
-- **Rich input:** browser Web Speech dictation in the composer, multiline text/commands, and optional read-aloud (`speechSynthesis`). Image/vision attachments are tracked on the roadmap.
-- **Multiple LLM providers:** API-key and local endpoints through `genai` (26+ adapters), cached `models.dev` catalog, optional TypeSafe **Jev** fast decisions (`/v1/systemone`), and outbound HTTP(S) proxy support for provider/catalog/Jev requests.
-- **Token savers, default on:** Antigravity-style caveman reply modes, compact tool-result budgets with artifact recovery, RTK-style JSON compaction and bounded conversation history. Configurable in Settings or with `/caveman`.
+- **Rich input:** image + file attachments via picker, drag/drop or paste (text files are extracted, redacted and delimited; raster images go to vision models; stored per conversation with size caps and retention); server-backed or browser dictation; multiline commands.
+- **Multiple LLM providers:** API-key and local endpoints through `genai` (26+ adapters), cached `models.dev` catalog, optional TypeSafe **Jev** fast decisions (`/v1/systemone`), and outbound HTTP(S) proxy support for provider/catalog/Jev/MCP/memory/audio requests.
+- **Extensions:** Streamable-HTTP **MCP servers** (encrypted tokens, discovered tools, plan-gated calls), built-in + custom **skills/playbooks** loaded on demand, and **memory** with local SQLite default plus optional Mem0/Zep adapters and `memory.search`/`memory.save` tools.
+- **Voice & Live mode:** browser Web Speech fallback, OpenAI-compatible server **STT/TTS** with encrypted tokens and presets (OpenAI, Groq, local whisper.cpp/Kokoro), and a separate **Live voice** loop (VAD capture → STT → chat turn → TTS playback) available once STT/TTS providers are configured.
+- **Router-safe operations:** connectivity-sensitive writes (filter apply, rule toggle/delete, WAN/broad/block rules, NAT forwards, static routes, wildcard DNS) auto-escalate to high-risk (typed confirmation + auto-revert); `SOUL.md` and the OPNsense prompt enforce management-path self-preservation; retention prunes conversations/messages/tool calls/audit/attachments while protecting active plans and rotates logs at 5 MiB.
+- **Mobile & responsive:** dynamic viewport sizing, safe-area insets, touch-sized controls, wrapped toolbars/plans/cards, full-width artifact drawer, non-zooming mobile inputs and stacked settings forms.
+- **Token savers, default on:** Antigravity-style caveman reply modes, compact tool-result budgets with artifact recovery, RTK-style JSON compaction, bounded conversation history with redacted compaction summary, and `/caveman` slash commands.
 
-> **Status:** v0.2.0 is a capable vertical slice and usable daily for inspection, diagnostics and reviewed changes across the implemented packs. It is **not yet** a complete replacement for every OPNsense feature: full interface-assignment/DHCP-subnet/WLAN write flows, UniFi/Omada controller adapters, streaming provider transport, OAuth/IAM connectors, image attachments, server-side STT/TTS and crash-surviving auto-revert are tracked in the [roadmap](#roadmap). OPNsense backup/revert and several read endpoints are verified against core/plugin source but still need live firewall-VM validation before relying on them for management-plane rollback.
+> **Status:** v0.2.0 is a capable vertical slice and usable daily for inspection, diagnostics and reviewed changes across the implemented packs. It is **not yet** a complete replacement for every OPNsense feature: interface-assignment/DHCP-subnet/WLAN write flows, UniFi/Omada controller adapters, streaming provider transport, OAuth/IAM connectors, vector RAG knowledge base and crash-surviving auto-revert are tracked in the [roadmap](#roadmap). See [`docs/chat-product-review.md`](docs/chat-product-review.md) for the competitive feature review. OPNsense backup/revert and several endpoints are verified against core/plugin source but still need live firewall-VM validation before relying on them for management-plane rollback.
+
+## Attachments, extensions & memory
+
+- **Attachments** — migration/store/API in `daemon/src/attachments.rs`; `POST /api/v1/conversations/{id}/attachments` (base64 JSON, ask scope + configure on configure chats), `GET /api/v1/attachments/{id}` (authenticated, `nosniff`, inline only for raster images/plain text; SVG/HTML forced to attachment/octet-stream), metadata in conversation detail, cleanup via retention/cascade. UI composer has picker/drag/drop/paste, thumbnails/chips, remove and size validation; messages render thumbnail/file chips.
+- **MCP servers** — `daemon/src/mcp.rs` speaks JSON-RPC 2.0 over Streamable HTTP (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`; JSON or SSE responses), with optional bearer token encrypted in the vault. Settings UI adds/removes/tests servers. Model uses `mcp.list_tools` (read) and `mcp.call_tool` (plan-gated write executed only by PlanEngine after approval; results redacted).
+- **Skills/playbooks** — built-in OPNsense playbooks (`guest-vlan-wifi`, `firewall-review`, `port-forward`, `dns-override`, `wireguard-audit`, `change-safety`) plus custom skills managed in Settings (`/skills` configure-scoped CRUD). Prompt includes a skill index; model calls `skill.load` on demand.
+- **Memory** — local SQLite is the default (no external calls; tokenized LIKE fallback when remote is down). Optional **Mem0** (`/v3/memories/add|search`, `Token` auth) and **Zep** v4 graph (`/api/v4/graphs/{graph_uuid}/episodes` and `/search/episodes`, `Api-Key` auth) adapters encrypt tokens; remote failures fall back to local cached memory. Auto-recall injects top-K memories into the prompt; `memory.search` / `memory.save` tools and Settings UI (provider, user/graph id, base URL, token, test search, local list/delete) are included. Use a Zep graph UUID for `user_id` when selecting Zep.
+
+## Voice, STT/TTS & Live mode
+
+- **Server providers** (`daemon/src/audio.rs`, Settings → Server STT & TTS): OpenAI-compatible `/audio/transcriptions` multipart and `/audio/speech` JSON endpoints with proxies/no_proxy, encrypted per-provider tokens, presets for OpenAI, Groq Whisper, local whisper.cpp, and local Kokoro/OpenAI-compatible TTS, configurable model/voice/format/speed, response caps and test TTS playback.
+- **Endpoints:** `GET/PUT /api/v1/audio/config` (configure), `GET /api/v1/audio/status` (ask availability flags), `POST /api/v1/audio/stt` (base64 recording → text), `POST /api/v1/audio/tts` (text → audio bytes; `nosniff`, no-store).
+- **Dictation & read-aloud:** Composer prefers server STT when enabled (MediaRecorder + energy VAD, ~12s wait/20s max utterance) and falls back to browser Web Speech; read-aloud prefers server TTS and falls back to `speechSynthesis`.
+- **Live mode:** separate chat-header **Live** control runs a loop: capture one utterance with VAD → server STT → send chat turn → wait for `message_completed`/`turn_completed` → server TTS playback → repeat. Shows status (`Listening/Transcribing/Thinking/Speaking`), Stop/Abort (stops mic + audio), and requires both STT and TTS enabled in Settings (else actionable toast). Browser realtime duplex is roadmap.
 
 ## Architecture
 
@@ -130,7 +148,7 @@ Inspired by the local Antigravity setup, RouterChat ships token savers enabled b
 | **Caveman reply style** | `lite` | Modes `off`, `lite`, `full`, `ultra` (Antigravity wording adapted). Security warnings, irreversible/high-risk actions, approval steps, questions and docs always stay plain full sentences. `/caveman status|off|lite|full|ultra` switches it without a model call. |
 | **Compact tool results** | on | Caps tool output at `8000` chars (configurable 1.5k–60k) and stores the full redacted result as a JSON artifact; the model sees a preview. |
 | **RTK-style compaction** | on | In-process structural compaction: recursively drops null object fields and sends compact JSON to the model. The `rtk` shell filter itself is for terminal command output; RouterChat has no shell, so this is the equivalent for API tools (dev tooling can still prefix shell commands with `rtk`). |
-| **History compaction** | on | Keeps the newest messages within `120000` chars / `24` messages (configurable). Storage is untouched; a concise system note tells the model when older turns were trimmed. |
+| **History compaction** | on | Keeps the newest messages within `120000` chars / `24` messages (configurable). Storage is untouched; trimmed turns produce a bounded, redacted summary injected into the next prompt for continuity. If compaction is turned off, never trims. |
 | **Reminder** | — | The caveman style block is injected with the system prompt each turn (no separate reminder turns). |
 
 `pxpipe` (rendering files as PNG pages for vision models) is intentionally not included: RouterChat doesn't read project files into the model and uses structured JSON tool results instead.
@@ -175,7 +193,7 @@ Configure it under **Settings → Jev fast decisions** (transport `jev`, API key
 
 1. **Two modes.** Ask exposes read tools plus `artifact.create`. Configure exposes write tools, but every write call is captured as a proposed step — **never executed**.
 2. **Plan lifecycle.** Steps are validated (argument constraints, duplicate aliases/VLAN tags, secret-placeholder validity, risk floor) → plan risk = max step risk → SHA-256 hash over tool names + canonical args → approval binds that hash → snapshot → sequential execution → verification-friendly results → audit → rollback retained.
-3. **High-risk protection.** High-risk steps require typing the firewall hostname (`/api/v1/system/confirmation`), arm an auto-revert timer (default 120s), and stay in `awaiting_confirmation` until the operator clicks **Keep changes**. `keep_plan` and the auto-revert timer serialize on the plan write lock so a timer can't roll back a just-kept plan. Missing confirmation triggers rollback to the snapshot.
+3. **High-risk protection.** High-risk steps require typing the firewall hostname (`/api/v1/system/confirmation`), arm an auto-revert timer (default 120s), and stay in `awaiting_confirmation` until the operator clicks **Keep changes**. High-risk is automatic for connectivity-sensitive writes (filter apply, rule toggle/delete, broad/WAN/block rules, NAT forwards, static routes, wildcard DNS) regardless of registry defaults. `keep_plan` and the auto-revert timer serialize on the plan write lock so a timer can't roll back a just-kept plan. Missing confirmation triggers rollback to the snapshot. Connectivity-sensitive operations are blocked in Ask mode; router self-preservation rules require inspecting management/anti-lockout paths first and never cutting the operator's path without warning. **SOUL.md** (compiled in, override via Settings → Soul & system instructions) and the OPNsense knowledge brief encode these rules.
 4. **Stale/failed-plan protection.** Approval checks the stored plan hash, execution takes a snapshot before the first write; if the snapshot fails, no write runs and per-plan secrets are purged; a failed step stops the plan and leaves rollback available. Snapshot/execution errors are redacted before storage, audit or SSE.
 5. **Secret placeholders.** Tool arguments may contain `{"$secret":{"key":"…","label":"…"}}`. The UI collects values in password fields, the daemon encrypts them in a temporary vault, and substitutes them only at execution. Values never enter chat history, model context or audit summaries; they are purged after execution (and on snapshot failure).
 6. **Redaction.** Tool results and free text are scrubbed of passwords, secrets, tokens, PSKs, WireGuard `privkey`/`psk`, private keys, PEM blocks, Basic/Bearer credentials and quoted key/value secrets before reaching the model, logs or audit summaries. Raw `config.xml` is never exposed.
@@ -193,18 +211,19 @@ Configure it under **Settings → Jev fast decisions** (transport `jev`, API key
 - **Plans:** risk/status badges, step timeline with expandable previews/args/results/errors, secure secret inputs, typed high-risk confirmation, countdown auto-revert banner, Approve/Reject/Keep/Rollback actions.
 - **Tool cards:** read/proposal/meta labels, risk badge, expandable sanitized arguments and results; persisted tool history toggle.
 - **Artifacts/widgets:** right-hand drawer + artifact strip for `mermaid`, `topology` (interactive SVG), `chart` (ECharts), `metrics` (status cards), `table`, `diff` and `markdown`; JSON dumps from oversized tool results are available via the strip. `artifact.create` visual artifacts auto-open when created. Copy/download JSON or SVG.
+- **Attachments & extension cards:** composer upload/preview/remove chips; message thumbnails/file download; Settings cards for Soul & system instructions, Token savers, Storage & retention (stats + Prune now), Skills/playbooks, Memory providers, MCP servers, OPNsense connection/proxy, providers/catalog/Jev/OAuth, Server STT/TTS, voice preferences and About.
 - **Markdown:** sanitized HTML (`DOMPurify`), tables, lists, code blocks, inline `mermaid` fences rendered lazily with strict security mode.
-- **Voice (optional):** microphone button uses browser Web Speech recognition (Chrome/Edge where available) with transcript preview; speaker toggle + per-message Read aloud use `speechSynthesis`. Server-provider STT/TTS is on the roadmap.
-- **Settings:** OPNsense connection (plugin `config.xml` via CSRF-protected PHP API, including outbound proxy), **Token savers**, provider CRUD with templates/custom endpoints, catalog search/refresh, Jev config + test, OAuth connector status, router notes, voice preferences, about/safety.
+- **Input, voice & mobile:** multipart attachments via picker/drag/drop/paste plus message previews/downloads; browser Web Speech dictation/read-aloud with server STT/TTS preference and provider test playback; Live voice loop gated on configured STT+TTS; responsive mobile layout.
+- **Settings:** OPNsense connection/proxy, Soul & system instructions, Token savers, Storage & retention, Skills & playbooks, Memory, MCP servers, provider CRUD/templates/catalog, Jev config + test, OAuth status, Server STT & TTS, router notes, browser voice preferences, about/safety.
 - **Activity & audit:** filterable timeline with category filter and expandable metadata; requires configure scope.
 - **Theming/accessibility:** dark/light themes, keyboard shortcuts (`Enter` send, `Shift+Enter` newline, `Esc` closes artifacts), focus rings, aria labels/live regions, reduced-motion support.
 
 ### Chat-tool parity notes
 
-Surveyed common chat/agent UI expectations and the current state:
+Surveyed common chat/agent UI expectations against [`docs/chat-product-review.md`](docs/chat-product-review.md):
 
-- **Done:** multi-provider models + catalog, streaming event protocol (provider transport still non-streaming), tool-call/plan approvals and audit, rich artifacts/widgets, diagrams/charts/tables/diffs, markdown, voice I/O (browser), router notes, conversation history, token savers, proxy support, slash commands (`/caveman`, `/help`).
-- **Deferred/roadmap:** token-by-token provider streaming, per-conversation model picker in the chat header, conversation branching/regenerate/share/export, image+file attachments and vision input, web search/URL reader tools, dynamic skills/MCP tools, subagents, scheduled automations/monitors, server STT/TTS, live derived topology/metrics tools.
+- **Done:** multi-provider models + catalog, streaming-ready SSE protocol (provider transport still non-streaming), approvals/audit/snapshots/auto-revert, rich artifacts/widgets, markdown, image/file attachments + vision, MCP servers, skills/playbooks, memory (local + Mem0/Zep), router notes and SOUL.md, browser + server STT/TTS, Live voice mode, retention/storage pruning, token savers, proxy support, slash commands (`/caveman`, `/help`), responsive mobile UI.
+- **Deferred/roadmap:** token-by-token provider streaming, per-conversation model picker, conversation export/regenerate/branching, vector RAG knowledge base, web search/URL reader tools, OAuth/IAM connectors, subagents, scheduled automations/monitors, browser realtime duplex voice, live derived topology/metrics tools.
 
 ## Install
 
@@ -224,7 +243,7 @@ Then open **Services → RouterChat**, go to **Settings → OPNsense connection*
 - optional outbound HTTP proxy URL (loopback is always bypassed),
 - optional URL override, token TTL and auto-revert delay.
 
-Then add an LLM provider under **Settings → LLM providers** (or local Ollama), review **Settings → Token savers**, and configure optional Jev/voice.
+Then add an LLM provider under **Settings → LLM providers** (or local Ollama), review **Settings → Soul & system instructions / Token savers / Storage & retention**, and configure optional Jev, MCP servers, skills, memory and Server STT/TTS. Live voice mode requires server STT and TTS enabled; without them dictation/read-aloud fall back to browser Web Speech where supported.
 
 ### From a source checkout (development)
 
@@ -250,7 +269,7 @@ On FreeBSD, `sudo pkg install os-routerchat-<version>.pkg` or `pkg add`. `script
 ./scripts/dev-check.sh
 
 # Daemon only
-(cd daemon && cargo test --locked)      # 73 unit/integration tests
+(cd daemon && cargo test --locked)      # 97 unit/integration tests
 
 # Local daemon + SPA (dev; no OPNsense/plugin or lighttpd needed)
 (cd daemon && cargo build --locked)
@@ -283,15 +302,22 @@ Local config details:
 ```
 Makefile, pkg-descr, LICENSE, README.md
 daemon/                    Rust daemon (library + routerchatd binary + migrations)
-  src/agent/               turn loop, token_saver.rs, knowledge.rs
+  src/agent/               turn loop, token_saver.rs, knowledge.rs, soul.rs
+  src/attachments.rs       attachment validation/text extraction/vision context
+  src/audio.rs             OpenAI-compatible server STT/TTS + token vault
+  src/mcp.rs               Streamable-HTTP MCP client + server CRUD
+  src/memory.rs            local SQLite + Mem0/Zep memory providers, auto-recall
+  src/retention.rs         conversation/message/audit/attachment pruning + stats
+  src/skills.rs            built-in and custom playbooks
   src/tools/               typed registry + validation/preview/execution
   src/plan/                hashing, validation, approvals, snapshot/rollback/auto-revert
 ui/                        SvelteKit SPA (static adapter, base /routerchat)
-  src/lib/components/      artifact widgets (Mermaid, Topology, Chart, Metrics, Table, Diff, Markdown)
+  src/lib/components/      artifact widgets (Mermaid, Topology, Chart, Metrics, Table, Diff, Markdown), AttachmentList
 src/opnsense/...           OPNsense plugin tree (MVC PHP, model/ACL/menu, Volt shell, configd, templates)
 src/usr/local/etc/...      rc.d service, lighttpd proxy include, runtime README
 scripts/                   build-freebsd, build-ui, build-pkg, make_pkg.py, deploy, install, uninstall, dev-check
 tests/                     test_packaging.py, test_templates.py, test_routerchat_ctl.py, test_pkg_builder.py
+docs/                      chat-product-review.md (competitive/gap review)
 .github/workflows/ci.yml   Test & Release (PHP/plugin, Rust, UI, FreeBSD pkg, release + catalog notify)
 ```
 
@@ -300,21 +326,28 @@ tests/                     test_packaging.py, test_templates.py, test_routerchat
 - **Read — system/diagnostics:** `system.status`, `system.inventory`, `firmware.info`, `firmware.status`, `services.list`, `diagnostics.dns_reverse_lookup`, `diagnostics.arp_list`, `diagnostics.ndp_list`, `diagnostics.route_table`, `diagnostics.firewall_log`, `diagnostics.system_health_reports`, `diagnostics.system_health`.
 - **Read — interfaces/firewall/NAT:** `interfaces.overview`, `interfaces.vlans.list`, `interfaces.assignment.list`, `firewall.rules.list`, `firewall.rule.get`, `firewall.aliases.list`, `firewall.port_forwards.list`, `firewall.source_nat.list`.
 - **Read — DNS/DHCP/routing/VPN:** `dns.host_overrides.list`, `dhcp.kea_leases4.list`, `dhcp.kea_leases6.list`, `dhcp.isc_leases4.list`, `dhcp.kea_subnets4.list`, `dhcp.kea_reservations4.list`, `routing.static_routes.list`, `routing.gateway_status`, `wireguard.servers.list`, `wireguard.clients.list` (private keys/PSKs redacted before model context).
-- **Write (plan-only → approval):** `firewall.rule.create`, `firewall.rule.toggle`, `firewall.rule.delete`, `firewall.filter.apply`, `firewall.alias.create`, `interfaces.vlan.create`, `dns.host_override.create`, `routing.static_route.create`, `firewall.port_forward.create`, `dhcp.kea_reservation4.create`.
-- **Meta:** `plan.finalize`, `artifact.create`.
+- **Write (plan-only → approval):** `firewall.rule.create`, `firewall.rule.toggle`, `firewall.rule.delete`, `firewall.filter.apply`, `firewall.alias.create`, `interfaces.vlan.create`, `dns.host_override.create`, `routing.static_route.create`, `firewall.port_forward.create`, `dhcp.kea_reservation4.create`, `mcp.call_tool`.
+- **Read — extensions/memory:** `mcp.list_tools`, `skill.load`, `memory.search`.
+- **Meta:** `plan.finalize`, `artifact.create`, `memory.save` (available in Ask and Configure; non-router memory only).
 
-Endpoints and field names were checked against OPNsense core/plugin controllers and models, but **all write paths still need live firewall-VM tests** before production use. Missing write flows (interface assignment, DHCP subnet/pool creation, DNS general settings, WireGuard creation, firmware install/update, OpenVPN/IPsec, WiFi controllers, ping/traceroute jobs) are intentionally not faked; the prompt asks the model to flag a capability gap rather than invent an API.
+Endpoints and field names were checked against OPNsense core/plugin controllers and models, and Mem0/Zep/MCP shapes checked against current provider docs, but **all OPNsense write paths still need live firewall-VM tests** before production use. Missing write flows (interface assignment, DHCP subnet/pool creation, DNS general settings, WireGuard creation, firmware install/update, OpenVPN/IPsec, WiFi controllers, ping/traceroute jobs) are intentionally not faked; the prompt asks the model to flag a capability gap rather than invent an API.
+
+### Retention, logs and router hygiene
+
+- `retention` settings (Settings → Storage & retention; defaults on): max conversations 100, max messages/conversation 400, max audit rows 5000, audit 90 days, tool calls 30 days, attachments 30 days; stale unlinked uploads deleted after 24h.
+- Pruning runs at startup, every 6 hours in the daemon, and on demand (`POST /api/v1/maintenance/prune`); conversations with pending/approved/executing/awaiting-confirmation plans are protected; messages/tool/attachment pruning skips protected conversations; orphaned vault/snapshot/transaction rows are removed; WAL is checkpointed after deletions.
+- Storage stats (`GET /api/v1/maintenance/stats`) expose DB/WAL bytes and per-table counts; log files rotate once at 5 MiB (`server.log_max_bytes`); rc.d sends logs to syslog via `daemon(8) -S -T`. Tool results are capped at 8k chars by default with full redacted artifacts; secrets are purged after execution/failure.
 
 ### Roadmap
 
 - **Streaming transport:** true token streaming from `genai` (`exec_chat_stream`) into the existing `message.delta` SSE events.
 - **OPNsense packs:** interface assignment + DHCP subnet/pool/interface config, Kea DHCPv6/RADVD, Unbound general/forwarder settings, WireGuard server/client creation with generated keys, OpenVPN/IPsec, firmware/plugin install/update, ping/traceroute/capture job tools, plugin service packs (HAProxy/Caddy/Captive Portal).
 - **WiFi controllers:** UniFi Network Application + TP-Link Omada adapters, coordinated guest-WiFi plans (VLAN/DHCP/firewall/WLAN) with secure PSK fields and topology integration.
-- **Providers:** wire subscription OAuth connectors (Copilot device flow first, then ChatGPT/Claude PKCE) and cloud IAM connectors (Bedrock SigV4, Vertex ADC, Azure Entra); per-conversation model picker.
-- **Audio & vision:** server-side STT/TTS proxy alongside browser Web Speech; image/file attachments and vision input (with storage/redaction policy).
-- **Rich output:** live derived topology tool (interfaces/VLANs/gateways/APs) and metric-series tool feeding the existing topology/chart/metrics renderers; table/diff helpers for common inspections.
-- **Extensibility:** dynamic skills/playbooks loader, optional MCP tools routed through the same risk/approval layer, clarifications/form widgets.
-- **Ops hardening:** configd/watchdog auto-revert surviving daemon failure, log rotation, scheduled monitor checks, live OPNsense VM validation of backup/revert and write endpoints.
+- **Providers & chat UX:** wire subscription OAuth connectors (Copilot device flow first, then ChatGPT/Claude PKCE) and cloud IAM connectors; per-conversation model picker; conversation export/regenerate/branching.
+- **Knowledge & web:** vector RAG knowledge base for runbooks (strict size limits), optional read-only web search/URL reader tools through the configured proxy.
+- **Voice:** browser realtime duplex STT/TTS (WebRTC/realtime APIs), voice selection per conversation, server-side audio transcripts/audit metadata.
+- **Extensibility & ops:** MCP resources/prompts support, filesystem-loaded skills directory, bounded subagents, scheduled monitor checks; crash-surviving configd/watchdog auto-revert; live OPNsense VM validation of backup/revert and write endpoints.
+- **Rich output:** live derived topology tool (interfaces/VLANs/gateways/APs) and metric-series tool feeding the existing topology/chart/metrics renderers.
 
 ## Related OPNsense Plugins
 

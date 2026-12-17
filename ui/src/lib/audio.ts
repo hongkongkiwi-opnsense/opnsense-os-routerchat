@@ -179,3 +179,99 @@ export async function serverTts(text: string, voice?: string): Promise<Blob> {
   });
   return response.blob();
 }
+
+/**
+ * Record a single spoken utterance using MediaRecorder + simple energy VAD.
+ * Resolves with an empty Blob if no speech was detected before maxWaitMs.
+ */
+export async function recordUtterance(options: {
+  maxWaitMs?: number;
+  maxSpeechMs?: number;
+  silenceMs?: number;
+  signal?: AbortSignal;
+  onState?: (state: 'listening' | 'speech' | 'silence') => void;
+} = {}): Promise<Blob> {
+  const maxWaitMs = options.maxWaitMs ?? 15000;
+  const maxSpeechMs = options.maxSpeechMs ?? 15000;
+  const silenceMs = options.silenceMs ?? 900;
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    throw new Error('Microphone recording is not supported in this browser');
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const preferred = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+  const mimeType = preferred.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+  const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) chunks.push(e.data);
+  };
+  const stopped = new Promise<void>((resolve) => {
+    recorder.onstop = () => resolve();
+  });
+  const AudioCtxCtor = (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
+    || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtxCtor) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw new Error('Audio analysis is not supported in this browser');
+  }
+  const audioCtx = new AudioCtxCtor();
+  const source = audioCtx.createMediaStreamSource(stream);
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 512;
+  source.connect(analyser);
+  const samples = new Uint8Array(analyser.fftSize);
+  const cleanup = () => {
+    try { source.disconnect(); } catch { /* ignore */ }
+    try { void audioCtx.close(); } catch { /* ignore */ }
+    stream.getTracks().forEach((t) => t.stop());
+  };
+  try {
+    recorder.start(200);
+    const started = Date.now();
+    let speechStartedAt = 0;
+    let lastVoiceAt = 0;
+    await new Promise<void>((resolve) => {
+      const timer = window.setInterval(() => {
+        if (options.signal?.aborted) {
+          window.clearInterval(timer);
+          resolve();
+          return;
+        }
+        const now = Date.now();
+        analyser.getByteTimeDomainData(samples);
+        let sum = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const centered = (samples[i] - 128) / 128;
+          sum += centered * centered;
+        }
+        const rms = Math.sqrt(sum / samples.length);
+        const voiced = rms > 0.035;
+        if (voiced) {
+          if (!speechStartedAt) {
+            speechStartedAt = now;
+            options.onState?.('speech');
+          }
+          lastVoiceAt = now;
+        } else if (speechStartedAt) {
+          options.onState?.('silence');
+        }
+        const waitedTooLong = !speechStartedAt && now - started > maxWaitMs;
+        const spokeAndPaused = speechStartedAt > 0 && now - lastVoiceAt > silenceMs;
+        const spokeTooLong = speechStartedAt > 0 && now - speechStartedAt > maxSpeechMs;
+        if (waitedTooLong || spokeAndPaused || spokeTooLong) {
+          window.clearInterval(timer);
+          resolve();
+        }
+      }, 100);
+    });
+    if (recorder.state !== 'inactive') recorder.stop();
+    await stopped;
+    if (!speechStartedAt || !chunks.length) return new Blob([], { type: recorder.mimeType || 'audio/webm' });
+    return new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+  } finally {
+    if (recorder.state !== 'inactive') {
+      try { recorder.stop(); } catch { /* ignore */ }
+    }
+    cleanup();
+  }
+}

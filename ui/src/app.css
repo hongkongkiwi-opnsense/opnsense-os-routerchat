@@ -1434,6 +1434,33 @@ textarea {
   color: var(--violet);
 }
 
+.live-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 20px 0;
+  padding: 7px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-soft));
+  border-radius: 10px;
+  background: var(--accent-soft);
+  flex-shrink: 0;
+}
+
+.live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--danger);
+  animation: pulse 1.1s ease-in-out infinite;
+}
+
+@media (max-width: 640px) {
+  .live-bar {
+    margin: 6px 12px 0;
+  }
+}
+
 /* ------------------------------------------------------------------ composer */
 
 .composer-wrap {
