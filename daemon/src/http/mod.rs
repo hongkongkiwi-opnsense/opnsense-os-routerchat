@@ -6,6 +6,7 @@ use crate::agent::AgentService;
 use crate::config::Config;
 use crate::error::AppResult;
 use crate::events::EventHub;
+use crate::mcp::{McpApi, McpService};
 use crate::opnsense::OpnsenseApi;
 use crate::plan::PlanEngine;
 use crate::providers::catalog::CatalogService;
@@ -26,6 +27,7 @@ pub struct AppState {
     pub plans: PlanEngine,
     pub providers: ProviderService,
     pub catalog: CatalogService,
+    pub mcp: Arc<McpService>,
     pub agent: Arc<AgentService>,
 }
 
@@ -42,6 +44,12 @@ impl AppState {
         let providers = ProviderService::new(store.clone(), secrets.clone(), &config.network)?;
         let catalog = CatalogService::new(&config.server.data_dir, &config.network)
             .map_err(|e| anyhow::anyhow!("catalog service: {e}"))?;
+        let mcp = Arc::new(McpService::new(
+            store.clone(),
+            secrets.clone(),
+            config.network.clone(),
+        ));
+        let mcp_api: Arc<dyn McpApi> = mcp.clone();
         let plans = PlanEngine::new(
             store.clone(),
             api.clone(),
@@ -49,7 +57,8 @@ impl AppState {
             events.clone(),
             secrets.clone(),
             config.limits.clone(),
-        );
+        )
+        .with_mcp(mcp_api.clone());
         let agent = AgentService::new(
             store.clone(),
             api.clone(),
@@ -60,6 +69,7 @@ impl AppState {
             config.limits.clone(),
             secrets.clone(),
             config.network.clone(),
+            Some(mcp_api),
         );
         Ok(Self {
             config: Arc::new(config),
@@ -72,6 +82,7 @@ impl AppState {
             plans,
             providers,
             catalog,
+            mcp,
             agent: Arc::new(agent),
         })
     }

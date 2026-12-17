@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::config::LimitsConfig;
 use crate::error::{AppError, AppResult};
 use crate::events::{EventHub, ServerEvent};
+use crate::mcp::McpApi;
 use crate::opnsense::OpnsenseApi;
 use crate::security::{redact_json_owned, redact_text, RiskTier};
 use crate::store::models::{PlanRow, PlanStepRow};
@@ -166,6 +167,7 @@ pub struct PlanEngine {
     secrets: SecretBox,
     limits: LimitsConfig,
     write_lock: Arc<Mutex<()>>,
+    mcp: Option<Arc<dyn McpApi>>,
 }
 
 impl PlanEngine {
@@ -185,7 +187,13 @@ impl PlanEngine {
             secrets,
             limits,
             write_lock: Arc::new(Mutex::new(())),
+            mcp: None,
         }
+    }
+
+    pub fn with_mcp(mut self, mcp: Arc<dyn McpApi>) -> Self {
+        self.mcp = Some(mcp);
+        self
     }
 
     pub fn store(&self) -> &Store {
@@ -449,7 +457,33 @@ impl PlanEngine {
                     break;
                 }
             };
-            match executor::execute_write(spec, &resolved_args, self.api.as_ref()).await {
+            let exec_result = if step.tool_name == "mcp.call_tool" {
+                match &self.mcp {
+                    Some(mcp) => {
+                        let server = resolved_args
+                            .get("server")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let tool = resolved_args
+                            .get("tool")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let arguments = resolved_args
+                            .get("arguments")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({}));
+                        mcp.call_tool(server, tool, &arguments)
+                            .await
+                            .map_err(AppError::Upstream)
+                    }
+                    None => Err(AppError::bad_request("MCP runtime is not configured")),
+                }
+            } else {
+                executor::execute_write(spec, &resolved_args, self.api.as_ref())
+                    .await
+                    .map_err(AppError::Upstream)
+            };
+            match exec_result {
                 Ok(result) => {
                     let safe_result = redact_json_owned(result);
                     self.store
@@ -471,7 +505,7 @@ impl PlanEngine {
                 }
                 Err(e) => {
                     failed = true;
-                    let safe_error = redact_text(&e);
+                    let safe_error = redact_text(&e.to_string());
                     self.store.update_step(&step.id, "failed", None, Some(&safe_error)).await?;
                     self.publish_step(&conversation_id, plan_id, step, "failed", Some(safe_error.clone()));
                     let _ = self
@@ -1091,6 +1125,57 @@ mod tests {
         // High-risk plans refuse approval without the typed firewall hostname.
         assert!(engine.approve_and_execute(&view.id, "alice", None).await.is_err());
         assert_eq!(engine.get_plan(&view.id).await.unwrap().unwrap().status, "pending_approval");
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_steps_are_plan_gated_and_execute_via_runtime() {
+        struct MockMcp {
+            calls: StdMutex<Vec<(String, String, Value)>>,
+        }
+        #[async_trait]
+        impl McpApi for MockMcp {
+            async fn list_tools(&self, _server: Option<&str>) -> Result<Value, String> {
+                Ok(json!({"servers": []}))
+            }
+            async fn call_tool(
+                &self,
+                server_id: &str,
+                tool_name: &str,
+                arguments: &Value,
+            ) -> Result<Value, String> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((server_id.into(), tool_name.into(), arguments.clone()));
+                Ok(json!({"content":[{"type":"text","text":"mcp ok"}]}))
+            }
+        }
+        let api = Arc::new(MockApi::new());
+        let (engine, _store, conv_id) = engine_with(api.clone()).await;
+        let mcp = Arc::new(MockMcp {
+            calls: StdMutex::new(Vec::new()),
+        });
+        let engine = engine.with_mcp(mcp.clone());
+        let step = DraftStep::new(
+            "mcp.call_tool",
+            "Call MCP",
+            json!({"server": "unifi", "tool": "list_clients", "arguments": {"site": "default"}}),
+            json!({}),
+            RiskTier::PlanWrite,
+        );
+        let view = engine
+            .create_plan(&conv_id, "MCP read", "call external MCP tool", vec![step])
+            .await
+            .unwrap();
+        assert!(mcp.calls.lock().unwrap().is_empty(), "planning must not call MCP");
+        let done = engine
+            .approve_and_execute(&view.id, "alice", None)
+            .await
+            .unwrap();
+        assert_eq!(done.status, "completed");
+        assert_eq!(mcp.calls.lock().unwrap().len(), 1);
+        assert_eq!(mcp.calls.lock().unwrap()[0].0, "unifi");
+        assert!(api.posts.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -968,6 +968,14 @@ impl Store {
         Ok(())
     }
 
+    pub async fn delete_secret(&self, key: &str) -> AppResult<()> {
+        sqlx::query("DELETE FROM secret_vault WHERE key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn get_secret(&self, key: &str) -> AppResult<Option<VaultRow>> {
         sqlx::query_as::<_, VaultRow>(
             "SELECT key, plan_id, label, ciphertext, created_at FROM secret_vault WHERE key = ?",

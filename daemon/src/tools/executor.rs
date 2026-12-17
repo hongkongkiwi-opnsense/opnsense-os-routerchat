@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::OnceLock;
 
 use crate::opnsense::OpnsenseApi;
+use crate::security::redact_json_owned;
 use crate::tools::{ToolKind, ToolSpec};
 
 const RULE_ACTIONS: &[&str] = &["pass", "block", "reject"];
@@ -317,6 +318,20 @@ pub fn validate_write(spec: &ToolSpec, args: &Value) -> Result<(), String> {
                 return Err("description is too long".into());
             }
         }
+        "mcp.call_tool" => {
+            if !text_ok_strict(args, "server", true, 128) {
+                return Err("server is required".into());
+            }
+            if !text_ok_strict(args, "tool", true, 128) {
+                return Err("tool is required".into());
+            }
+            if !args.get("arguments").map(|v| v.is_object()).unwrap_or(false) {
+                return Err("arguments is required and must be a JSON object".into());
+            }
+            if !text_arg_ok(args, "description", false, 0, 255) {
+                return Err("description is too long".into());
+            }
+        }
         other => return Err(format!("unhandled write tool {other}")),
     }
     Ok(())
@@ -374,6 +389,11 @@ pub fn default_step_title(spec: &ToolSpec, args: &Value) -> String {
             "Reserve DHCP {} for {}",
             str_arg(args, "ip_address").unwrap_or(""),
             str_arg(args, "hw_address").unwrap_or("")
+        ),
+        "mcp.call_tool" => format!(
+            "Call MCP {}/{}",
+            str_arg(args, "server").unwrap_or(""),
+            str_arg(args, "tool").unwrap_or("")
         ),
         _ => spec.title.clone(),
     }
@@ -904,6 +924,17 @@ pub async fn preview_write(
                 "description": preview_field(args, "description")
             },
             "reload": "Kea DHCPv4 reconfigure"
+        })),
+        "mcp.call_tool" => Ok(json!({
+            "kind": "execute",
+            "resource": "external MCP tool call",
+            "fields": {
+                "server": preview_field(args, "server"),
+                "tool": preview_field(args, "tool"),
+                "description": preview_field(args, "description"),
+                "arguments": redact_json_owned(args.get("arguments").cloned().unwrap_or_else(|| json!({})))
+            },
+            "reload": "MCP server tool execution (plan-gated, not an OPNsense reload)"
         })),
         other => Err(format!("unhandled write tool {other}")),
     }

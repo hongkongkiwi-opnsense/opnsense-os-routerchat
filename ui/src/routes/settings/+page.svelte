@@ -136,6 +136,17 @@
   let jevProviders = $derived(providers.filter((p) => p.transport === 'jev'));
   let genaiProviders = $derived(providers.filter((p) => p.transport === 'genai'));
 
+  // MCP servers (Streamable HTTP; bearer token encrypted in secret vault)
+  type McpServerView = { id: string; name: string; url: string; enabled: boolean; has_token: boolean };
+  let mcpServers = $state<McpServerView[]>([]);
+  let mcpName = $state('');
+  let mcpUrl = $state('');
+  let mcpToken = $state('');
+  let mcpBusy = $state(false);
+  let mcpBusyId = $state('');
+  let mcpError = $state('');
+  let mcpTest = $state<Record<string, string>>({});
+
   $effect(() => {
     app.init();
     if (app.token) void loadAll();
@@ -208,7 +219,10 @@
       }
       await searchCatalog();
       await loadOpnsenseSettings();
-      if (app.hasScope('configure')) void loadStorageStats();
+      if (app.hasScope('configure')) {
+        void loadStorageStats();
+        void loadMcpServers();
+      }
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -426,6 +440,91 @@
       jevError = errorMessage(e);
     } finally {
       jevTesting = false;
+    }
+  }
+
+  async function loadMcpServers() {
+    if (!app.hasScope('configure')) return;
+    try {
+      const res = await api<{ servers: McpServerView[] }>('/mcp/servers');
+      mcpServers = res.servers || [];
+    } catch (e) {
+      mcpError = errorMessage(e);
+    }
+  }
+
+  async function createMcpServer() {
+    mcpError = '';
+    if (!mcpName.trim() || !mcpUrl.trim()) {
+      mcpError = 'Name and server URL are required.';
+      return;
+    }
+    mcpBusy = true;
+    try {
+      await api('/mcp/servers', jsonBody({
+        name: mcpName.trim(),
+        url: mcpUrl.trim(),
+        token: mcpToken.trim() || undefined,
+        enabled: true
+      }));
+      mcpName = '';
+      mcpUrl = '';
+      mcpToken = '';
+      app.toast('MCP server added.', 'success');
+      await loadMcpServers();
+    } catch (e) {
+      mcpError = errorMessage(e);
+    } finally {
+      mcpBusy = false;
+    }
+  }
+
+  async function toggleMcp(server: McpServerView) {
+    mcpError = '';
+    mcpBusyId = server.id;
+    try {
+      await api(`/mcp/servers/${encodeURIComponent(server.id)}/enable`, jsonBody({ enabled: !server.enabled }));
+      await loadMcpServers();
+    } catch (e) {
+      mcpError = errorMessage(e);
+    } finally {
+      mcpBusyId = '';
+    }
+  }
+
+  async function removeMcp(server: McpServerView) {
+    if (!window.confirm(`Remove MCP server "${server.name}" and its encrypted token?`)) return;
+    mcpError = '';
+    mcpBusyId = server.id;
+    try {
+      await api(`/mcp/servers/${encodeURIComponent(server.id)}`, deleteReq());
+      app.toast('MCP server removed.', 'info');
+      await loadMcpServers();
+    } catch (e) {
+      mcpError = errorMessage(e);
+    } finally {
+      mcpBusyId = '';
+    }
+  }
+
+  async function testMcp(server: McpServerView) {
+    mcpError = '';
+    mcpBusyId = server.id;
+    mcpTest = { ...mcpTest, [server.id]: 'Testing…' };
+    try {
+      const res = await api<{ result: { servers?: Array<{ server?: string; tools?: unknown[]; error?: string }> } }>(
+        `/mcp/servers/${encodeURIComponent(server.id)}/test`,
+        jsonBody({})
+      );
+      const first = res.result?.servers?.[0];
+      const text = first?.error
+        ? `Error: ${first.error}`
+        : `${first?.tools?.length ?? 0} tool(s): ${(first?.tools || []).slice(0, 6).map((t: any) => t.name).join(', ')}`;
+      mcpTest = { ...mcpTest, [server.id]: text };
+    } catch (e) {
+      mcpTest = { ...mcpTest, [server.id]: `Error: ${errorMessage(e)}` };
+    } finally {
+      mcpBusyId = '';
     }
   }
 
@@ -1240,6 +1339,78 @@
         {:else if !catalogLoading && catalogModels.length === 0 && catalogSummary}
           <p class="faint small" style="margin-top: 10px">No models match that filter.</p>
         {/if}
+      </section>
+
+      <!-- MCP servers -->
+      <section class="card card-pad">
+        <div class="section-title">
+          <h2><PlugZap size={17} style="display:inline; vertical-align:-3px" /> MCP servers</h2>
+          <span class="badge">{mcpServers.length} configured</span>
+        </div>
+        <p class="muted small" style="margin-top: -4px">
+          Connect external Model Context Protocol servers over Streamable HTTP. RouterChat discovers
+          tools via <code>mcp.list_tools</code>; every MCP tool call is plan-gated (approval required)
+          and results are untrusted/redacted. Bearer tokens are encrypted in the secret vault and only
+          sent in the Authorization header.
+        </p>
+        {#if mcpError}
+          <div class="banner banner-error" style="margin-top: 10px">{mcpError}</div>
+        {/if}
+        <div class="stack" style="margin-top: 10px">
+          {#each mcpServers as server (server.id)}
+            <div class="card provider-card" style="background: var(--bg-elevated)">
+              <div class="provider-head">
+                <div class="row" style="min-width:0">
+                  <strong>{server.name}</strong>
+                  {#if server.enabled}
+                    <span class="badge badge-success"><Check size={11} /> enabled</span>
+                  {:else}
+                    <span class="badge"><X size={11} /> disabled</span>
+                  {/if}
+                  {#if server.has_token}<span class="badge badge-success"><LockKeyhole size={11} /> token stored</span>{/if}
+                </div>
+                <div class="row wrap">
+                  <button class="btn btn-sm" onclick={() => testMcp(server)} disabled={mcpBusyId === server.id || !app.hasScope('configure')}>
+                    {#if mcpBusyId === server.id}<span class="spinner"></span>{:else}<Sparkles size={13} />{/if} Test
+                  </button>
+                  <button class="btn btn-sm" onclick={() => toggleMcp(server)} disabled={mcpBusyId === server.id}>
+                    {server.enabled ? 'Disable' : 'Enable'}
+                  </button>
+                  <button class="btn btn-sm btn-danger" onclick={() => removeMcp(server)} disabled={mcpBusyId === server.id}>
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+              <div class="provider-meta">
+                <span class="badge mono" style="max-width:100%; overflow:hidden; text-overflow:ellipsis">{server.url}</span>
+                {#if mcpTest[server.id]}<span class="badge badge-accent">{mcpTest[server.id]}</span>{/if}
+              </div>
+            </div>
+          {/each}
+          {#if mcpServers.length === 0}
+            <p class="faint small">No MCP servers configured yet. Add one below if you use MCP tools (for example a UniFi or docs MCP server).</p>
+          {/if}
+        </div>
+        <div class="form-grid" style="margin-top: 14px">
+          <div class="field">
+            <label for="mcp-name">Display name</label>
+            <input id="mcp-name" type="text" bind:value={mcpName} placeholder="UniFi MCP" />
+          </div>
+          <div class="field">
+            <label for="mcp-url">Streamable HTTP URL</label>
+            <input id="mcp-url" type="url" bind:value={mcpUrl} placeholder="https://mcp.example.lan/mcp" />
+          </div>
+          <div class="field">
+            <label for="mcp-token">Bearer token (optional)</label>
+            <input id="mcp-token" type="password" bind:value={mcpToken} placeholder="write-only, encrypted at rest" autocomplete="new-password" />
+          </div>
+        </div>
+        <div class="row wrap" style="margin-top: 10px">
+          <button class="btn btn-primary" onclick={createMcpServer} disabled={mcpBusy || !app.hasScope('configure')}>
+            {#if mcpBusy}<span class="spinner"></span>{:else}<Plus size={14} />{/if} Add MCP server
+          </button>
+          <span class="faint small">Call <code>mcp.list_tools</code> in chat to inspect discovered tools.</span>
+        </div>
       </section>
 
       <!-- OAuth connectors -->

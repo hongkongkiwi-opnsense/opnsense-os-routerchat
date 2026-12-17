@@ -21,6 +21,7 @@ use tower_http::trace::TraceLayer;
 use crate::agent::spawn_turn;
 use crate::error::{AppError, AppResult};
 use crate::http::{require_scope, AppState};
+use crate::mcp::{CreateMcpServerInput, McpApi};
 use crate::plan::PlanView;
 use crate::providers::catalog::{provider_templates, CatalogModel};
 use crate::providers::oauth::available_connectors;
@@ -113,6 +114,10 @@ fn api_routes() -> Router<AppState> {
         .route("/catalog", get(get_catalog))
         .route("/catalog/refresh", post(refresh_catalog))
         .route("/oauth/connectors", get(get_oauth_connectors))
+        .route("/mcp/servers", get(list_mcp_servers).post(create_mcp_server))
+        .route("/mcp/servers/{id}", delete(delete_mcp_server))
+        .route("/mcp/servers/{id}/enable", post(set_mcp_enabled))
+        .route("/mcp/servers/{id}/test", post(test_mcp_server))
         .route("/jev/test", post(test_jev))
         .route("/settings", get(list_settings))
         .route("/settings/{key}", put(put_setting))
@@ -761,6 +766,78 @@ async fn refresh_catalog(
     authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
     let summary = state.catalog.refresh().await?;
     Ok(Json(serde_json::to_value(summary)?))
+}
+
+// ------------------------------------------------------------------ mcp
+
+async fn list_mcp_servers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let servers = state.mcp.list().await?;
+    Ok(Json(json!({"servers": servers})))
+}
+
+async fn create_mcp_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateMcpServerInput>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let server = state.mcp.create(input).await?;
+    let _ = state
+        .store
+        .insert_audit(
+            &claims.sub,
+            "mcp.server.created",
+            None,
+            None,
+            None,
+            Some(&server.name),
+            &json!({"mcp_server_id": server.id, "has_token": server.has_token}),
+        )
+        .await;
+    Ok(Json(json!({"server": server})))
+}
+
+async fn delete_mcp_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    state.mcp.delete(&id).await?;
+    let _ = state
+        .store
+        .insert_audit(&claims.sub, "mcp.server.deleted", None, None, None, Some(&id), &json!({}))
+        .await;
+    Ok(Json(json!({"deleted": true})))
+}
+
+async fn set_mcp_enabled(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<EnableBody>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let server = state.mcp.set_enabled(&id, body.enabled).await?;
+    Ok(Json(json!({"server": server})))
+}
+
+async fn test_mcp_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let result = state
+        .mcp
+        .list_tools(Some(&id))
+        .await
+        .map_err(AppError::Upstream)?;
+    Ok(Json(json!({"result": result})))
 }
 
 async fn get_oauth_connectors(

@@ -542,6 +542,36 @@ impl ToolRegistry {
             RiskTier::PlanWrite,
         ));
 
+        tools.push(read(
+            "mcp.list_tools",
+            "List MCP server tools",
+            "Discover tools exposed by enabled external MCP servers (Streamable HTTP). Use mcp.call_tool in Configure mode to propose a plan-gated call.",
+            json!({
+                "type": "object",
+                "properties": {"server": {"type": "string", "description": "Optional MCP server id or name"}},
+                "additionalProperties": false
+            }),
+            "mcp",
+        ));
+        tools.push(write(
+            "mcp.call_tool",
+            "Call MCP server tool",
+            "Call a tool on a configured external MCP server. Captured as a plan step and executed only after approval; results are untrusted and redacted.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string", "minLength": 1, "maxLength": 128, "description": "MCP server id or name"},
+                    "tool": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Tool name from mcp.list_tools"},
+                    "arguments": {"type": "object", "description": "Tool arguments matching the MCP input schema"},
+                    "description": {"type": "string", "maxLength": 255}
+                },
+                "required": ["server", "tool", "arguments"],
+                "additionalProperties": false
+            }),
+            "mcp",
+            RiskTier::PlanWrite,
+        ));
+
         tools.push(ToolSpec {
             name: "artifact.create".into(),
             title: "Create visual artifact".into(),

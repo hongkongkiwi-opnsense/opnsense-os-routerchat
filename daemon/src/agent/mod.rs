@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::config::LimitsConfig;
 use crate::error::{AppError, AppResult};
 use crate::events::{EventHub, ServerEvent};
+use crate::mcp::McpApi;
 use crate::opnsense::OpnsenseApi;
 use crate::plan::{draft_step_from_tool, DraftStep, PlanEngine, PlanView};
 use crate::providers::jev::JevClient;
@@ -44,6 +45,7 @@ pub struct AgentService {
     limits: LimitsConfig,
     secrets: SecretBox,
     network: crate::config::NetworkConfig,
+    mcp: Option<Arc<dyn McpApi>>,
     active_turns: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -73,6 +75,7 @@ impl AgentService {
         limits: LimitsConfig,
         secrets: SecretBox,
         network: crate::config::NetworkConfig,
+        mcp: Option<Arc<dyn McpApi>>,
     ) -> Self {
         Self {
             store,
@@ -84,6 +87,7 @@ impl AgentService {
             limits,
             secrets,
             network,
+            mcp,
             active_turns: Arc::new(Mutex::new(HashSet::new())),
         }
     }
@@ -563,7 +567,26 @@ impl AgentService {
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                let result = match execute_read(spec, &args, self.api.as_ref()).await {
+                let read_outcome = if spec.name == "mcp.list_tools" {
+                    match &self.mcp {
+                        Some(mcp) => {
+                            let server = args
+                                .get("server")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            mcp.list_tools(server).await
+                        }
+                        None => Err(
+                            "No MCP servers configured. Add one in Settings → MCP servers.".into()
+                        ),
+                    }
+                } else {
+                    execute_read(spec, &args, self.api.as_ref())
+                        .await
+                        .map_err(|e| e.to_string())
+                };
+                let result = match read_outcome {
                     Ok(result) => {
                         let mut redacted = redact_json_owned(result);
                         if token_saver.rtk_style {
@@ -1237,6 +1260,7 @@ mod tests {
             LimitsConfig::default(),
             SecretBox::new([8u8; 32]),
             crate::config::NetworkConfig::default(),
+            None,
         );
         Harness { agent, store, api, llm, conv_id: conv.id, plan_engine: plans }
     }
