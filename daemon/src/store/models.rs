@@ -12,6 +12,32 @@ pub struct Conversation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct AttachmentMeta {
+    pub id: String,
+    pub conversation_id: String,
+    pub message_id: Option<String>,
+    pub filename: String,
+    pub mime: String,
+    pub kind: String,
+    pub size: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct AttachmentBlob {
+    pub id: String,
+    pub conversation_id: String,
+    pub message_id: Option<String>,
+    pub filename: String,
+    pub mime: String,
+    pub kind: String,
+    pub size: i64,
+    pub data: Vec<u8>,
+    pub text_content: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct MessageRow {
     pub id: String,
     pub conversation_id: String,

@@ -3,9 +3,12 @@ use std::convert::Infallible;
 use std::pin::Pin;
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::header::AUTHORIZATION;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE,
+};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post, put};
@@ -64,8 +67,14 @@ pub fn public_router(state: AppState) -> Router {
         .nest("/api/v1", api_routes())
         .nest("/routerchat-api/api/v1", api_routes())
         .nest_service("/routerchat", static_service)
+        // Leave headroom for base64 attachment uploads (JSON wraps raw bytes).
         .layer(DefaultBodyLimit::max(
-            state.config.limits.max_attachment_bytes,
+            state
+                .config
+                .limits
+                .max_attachment_bytes
+                .saturating_mul(2)
+                .max(1_048_576),
         ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -88,6 +97,8 @@ fn api_routes() -> Router<AppState> {
         )
         .route("/conversations/{id}/messages", get(list_messages).post(send_message))
         .route("/conversations/{id}/events", get(conversation_events))
+        .route("/conversations/{id}/attachments", post(upload_attachment))
+        .route("/attachments/{id}", get(get_attachment_file))
         .route("/plans/{id}", get(get_plan))
         .route("/plans/{id}/secrets", post(set_plan_secrets))
         .route("/plans/{id}/approve", post(approve_plan))
@@ -216,6 +227,7 @@ async fn get_conversation(
             })
         })
         .collect();
+    let attachments = state.store.list_attachments_for_conversation(&id).await?;
     let tool_calls = state.store.list_tool_calls(&id, 500).await?;
     let tool_views: Vec<Value> = tool_calls
         .into_iter()
@@ -240,6 +252,7 @@ async fn get_conversation(
         "messages": message_views,
         "plans": plans,
         "artifacts": artifact_views,
+        "attachments": attachments,
         "tool_calls": tool_views
     })))
 }
@@ -330,8 +343,111 @@ async fn list_messages(
 }
 
 #[derive(Debug, Deserialize)]
+struct UploadAttachmentBody {
+    filename: String,
+    mime: Option<String>,
+    data_base64: String,
+}
+
+async fn upload_attachment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<UploadAttachmentBody>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let conv = state
+        .store
+        .get_conversation(&id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if conv.mode == "configure" {
+        require_scope(&claims, SCOPE_CONFIGURE)?;
+    }
+    let decoded = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        body.data_base64.trim(),
+    )
+    .map_err(|_| AppError::bad_request("attachment data is not valid base64"))?;
+    if decoded.is_empty() {
+        return Err(AppError::bad_request("attachment is empty"));
+    }
+    if decoded.len() > state.config.limits.max_attachment_bytes {
+        return Err(AppError::bad_request(format!(
+            "attachment is too large (max {} bytes)",
+            state.config.limits.max_attachment_bytes
+        )));
+    }
+    let mime = body.mime.unwrap_or_else(|| "application/octet-stream".into());
+    let prep = crate::attachments::prepare(&body.filename, &mime, &decoded);
+    let attachment = state
+        .store
+        .insert_attachment(
+            &id,
+            &prep.filename,
+            &prep.mime,
+            &prep.kind,
+            &decoded,
+            prep.text_content.as_deref(),
+        )
+        .await?;
+    let _ = state
+        .store
+        .insert_audit(
+            &claims.sub,
+            "attachment.uploaded",
+            None,
+            None,
+            None,
+            Some(&format!("{} ({}, {} bytes)", attachment.filename, attachment.kind, attachment.size)),
+            &json!({"attachment_id": attachment.id, "conversation_id": id, "mime": attachment.mime}),
+        )
+        .await;
+    Ok(Json(json!({"attachment": attachment})))
+}
+
+async fn get_attachment_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let blob = state
+        .store
+        .get_attachment(&id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let filename = crate::attachments::sanitize_filename(&blob.filename);
+    // Never serve SVG/HTML inline: only known raster images and plain text.
+    let (content_type, disposition) = if blob.kind == "image"
+        && matches!(blob.mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/webp" | "image/gif")
+    {
+        (blob.mime.clone(), "inline")
+    } else if blob.kind == "text" {
+        ("text/plain; charset=utf-8".to_string(), "inline")
+    } else {
+        ("application/octet-stream".to_string(), "attachment")
+    };
+    let mut response = Response::new(Body::from(blob.data));
+    *response.status_mut() = StatusCode::OK;
+    let h = response.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&content_type) {
+        h.insert(CONTENT_TYPE, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&format!("{disposition}; filename=\"{filename}\"")) {
+        h.insert(CONTENT_DISPOSITION, v);
+    }
+    h.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    h.insert(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
+    Ok(response)
+}
+
+#[derive(Debug, Deserialize)]
 struct SendMessageBody {
+    #[serde(default)]
     content: String,
+    #[serde(default)]
+    attachment_ids: Vec<String>,
 }
 
 async fn send_message(
@@ -349,8 +465,11 @@ async fn send_message(
     if conv.mode == "configure" {
         require_scope(&claims, SCOPE_CONFIGURE)?;
     }
+    if body.attachment_ids.len() > 10 {
+        return Err(AppError::bad_request("at most 10 attachments per message"));
+    }
     let content = body.content.trim().to_string();
-    if content.is_empty() {
+    if content.is_empty() && body.attachment_ids.is_empty() {
         return Err(AppError::bad_request("message cannot be empty"));
     }
     if content.chars().count() > state.config.limits.max_message_chars {
@@ -364,13 +483,24 @@ async fn send_message(
         .providers
         .resolve_display_model(conv.model.as_deref())
         .await?;
+    state
+        .store
+        .validate_attachments(&id, &body.attachment_ids)
+        .await?;
     // One active turn per conversation: parallel HTTP sends would race the
     // shared history and queue multiple agent loops.
     let turn_guard = state
         .agent
         .claim_turn(&id)
         .ok_or_else(|| AppError::conflict("a turn is already running in this conversation"))?;
-    spawn_turn(state.agent.clone(), id, content, claims.sub, turn_guard);
+    spawn_turn(
+        state.agent.clone(),
+        id,
+        content,
+        claims.sub,
+        body.attachment_ids,
+        turn_guard,
+    );
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"status": "accepted"})),

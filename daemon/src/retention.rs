@@ -30,6 +30,9 @@ fn default_audit_days() -> u64 {
 fn default_tool_days() -> u64 {
     30
 }
+fn default_attachment_days() -> u64 {
+    30
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetentionSettings {
@@ -45,6 +48,8 @@ pub struct RetentionSettings {
     pub audit_retention_days: u64,
     #[serde(default = "default_tool_days")]
     pub tool_retention_days: u64,
+    #[serde(default = "default_attachment_days")]
+    pub attachment_retention_days: u64,
 }
 
 impl Default for RetentionSettings {
@@ -56,6 +61,7 @@ impl Default for RetentionSettings {
             max_audit_rows: default_max_audit_rows(),
             audit_retention_days: default_audit_days(),
             tool_retention_days: default_tool_days(),
+            attachment_retention_days: default_attachment_days(),
         }
     }
 }
@@ -67,6 +73,7 @@ impl RetentionSettings {
         self.max_audit_rows = self.max_audit_rows.clamp(100, 50_000);
         self.audit_retention_days = self.audit_retention_days.clamp(1, 3_650);
         self.tool_retention_days = self.tool_retention_days.clamp(1, 3_650);
+        self.attachment_retention_days = self.attachment_retention_days.clamp(1, 3_650);
         self
     }
 }
@@ -95,6 +102,7 @@ pub struct PruneReport {
     pub messages_deleted: u64,
     pub tool_calls_deleted: u64,
     pub audit_rows_deleted: u64,
+    pub attachments_deleted: u64,
     pub orphan_rows_deleted: u64,
     pub vacuumed: bool,
 }
@@ -105,6 +113,7 @@ impl PruneReport {
             + self.messages_deleted
             + self.tool_calls_deleted
             + self.audit_rows_deleted
+            + self.attachments_deleted
             + self.orphan_rows_deleted
     }
 }
@@ -117,6 +126,7 @@ pub struct StorageStats {
     pub messages: i64,
     pub plans: i64,
     pub artifacts: i64,
+    pub attachments: i64,
     pub tool_calls: i64,
     pub audit_rows: i64,
 }
@@ -140,6 +150,7 @@ pub async fn storage_stats(store: &Store) -> AppResult<StorageStats> {
         messages: count("SELECT COUNT(*) FROM messages").await,
         plans: count("SELECT COUNT(*) FROM plans").await,
         artifacts: count("SELECT COUNT(*) FROM artifacts").await,
+        attachments: count("SELECT COUNT(*) FROM attachments").await,
         tool_calls: count("SELECT COUNT(*) FROM tool_calls").await,
         audit_rows: count("SELECT COUNT(*) FROM audit_log").await,
     })
@@ -236,6 +247,29 @@ pub async fn prune(store: &Store, settings: &RetentionSettings) -> AppResult<Pru
     .await?;
     report.tool_calls_deleted += res.rows_affected();
 
+    // 3b) Old attachments (and stale unlinked uploads older than 24h).
+    let attach_cutoff =
+        (now - Duration::days(settings.attachment_retention_days as i64)).to_rfc3339();
+    let res = sqlx::query(
+        "DELETE FROM attachments WHERE created_at < ?
+         AND conversation_id NOT IN (
+             SELECT DISTINCT conversation_id FROM plans
+             WHERE status IN ('pending_approval','approved','executing','awaiting_confirmation')
+         )",
+    )
+    .bind(&attach_cutoff)
+    .execute(&mut *tx)
+    .await?;
+    report.attachments_deleted += res.rows_affected();
+    let stale_upload_cutoff = (now - Duration::hours(24)).to_rfc3339();
+    let res = sqlx::query(
+        "DELETE FROM attachments WHERE message_id IS NULL AND created_at < ?",
+    )
+    .bind(&stale_upload_cutoff)
+    .execute(&mut *tx)
+    .await?;
+    report.attachments_deleted += res.rows_affected();
+
     // 4) Audit rows: age cutoff plus hard row cap.
     let audit_cutoff =
         (now - Duration::days(settings.audit_retention_days as i64)).to_rfc3339();
@@ -293,6 +327,7 @@ pub async fn run(store: &Store) -> AppResult<PruneReport> {
                     "messages": report.messages_deleted,
                     "tool_calls": report.tool_calls_deleted,
                     "audit_rows": report.audit_rows_deleted,
+                    "attachments": report.attachments_deleted,
                     "orphans": report.orphan_rows_deleted
                 }),
             )

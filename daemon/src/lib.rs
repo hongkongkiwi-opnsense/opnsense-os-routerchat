@@ -5,6 +5,7 @@
 //! short-lived scoped tokens over a second, internal-only socket.
 
 pub mod agent;
+pub mod attachments;
 pub mod config;
 pub mod error;
 pub mod events;

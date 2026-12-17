@@ -48,26 +48,34 @@ pub enum LlmRole {
 }
 
 #[derive(Debug, Clone)]
+pub struct LlmAttachment {
+    pub mime: String,
+    pub name: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct LlmMessage {
     pub role: LlmRole,
     pub text: String,
     pub tool_calls: Vec<LlmToolCall>,
     pub tool_call_id: Option<String>,
     pub tool_name: Option<String>,
+    pub attachments: Vec<LlmAttachment>,
 }
 
 impl LlmMessage {
     pub fn system(text: impl Into<String>) -> Self {
-        Self { role: LlmRole::System, text: text.into(), tool_calls: Vec::new(), tool_call_id: None, tool_name: None }
+        Self { role: LlmRole::System, text: text.into(), tool_calls: Vec::new(), tool_call_id: None, tool_name: None, attachments: Vec::new() }
     }
     pub fn user(text: impl Into<String>) -> Self {
-        Self { role: LlmRole::User, text: text.into(), tool_calls: Vec::new(), tool_call_id: None, tool_name: None }
+        Self { role: LlmRole::User, text: text.into(), tool_calls: Vec::new(), tool_call_id: None, tool_name: None, attachments: Vec::new() }
     }
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self { role: LlmRole::Assistant, text: text.into(), tool_calls: Vec::new(), tool_call_id: None, tool_name: None }
+        Self { role: LlmRole::Assistant, text: text.into(), tool_calls: Vec::new(), tool_call_id: None, tool_name: None, attachments: Vec::new() }
     }
     pub fn assistant_with_tools(text: impl Into<String>, tool_calls: Vec<LlmToolCall>) -> Self {
-        Self { role: LlmRole::Assistant, text: text.into(), tool_calls, tool_call_id: None, tool_name: None }
+        Self { role: LlmRole::Assistant, text: text.into(), tool_calls, tool_call_id: None, tool_name: None, attachments: Vec::new() }
     }
     pub fn tool_result(call_id: impl Into<String>, name: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
@@ -76,7 +84,12 @@ impl LlmMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(call_id.into()),
             tool_name: Some(name.into()),
+            attachments: Vec::new(),
         }
+    }
+    pub fn with_attachments(mut self, attachments: Vec<LlmAttachment>) -> Self {
+        self.attachments = attachments;
+        self
     }
 }
 
@@ -476,7 +489,27 @@ impl ProviderService {
         for msg in &request.messages {
             match msg.role {
                 LlmRole::System => messages.push(ChatMessage::system(msg.text.clone())),
-                LlmRole::User => messages.push(ChatMessage::user(msg.text.clone())),
+                LlmRole::User => {
+                    if msg.attachments.is_empty() {
+                        messages.push(ChatMessage::user(msg.text.clone()));
+                    } else {
+                        let mut parts = Vec::new();
+                        if !msg.text.trim().is_empty() {
+                            parts.push(ContentPart::Text(msg.text.clone()));
+                        }
+                        for attachment in &msg.attachments {
+                            parts.push(ContentPart::Binary(genai::chat::Binary::from_base64(
+                                attachment.mime.clone(),
+                                attachment.data_base64.as_str(),
+                                Some(attachment.name.clone()),
+                            )));
+                        }
+                        messages.push(ChatMessage::new(
+                            ChatRole::User,
+                            MessageContent::from_parts(parts),
+                        ));
+                    }
+                }
                 LlmRole::Assistant => {
                     if msg.tool_calls.is_empty() {
                         messages.push(ChatMessage::assistant(msg.text.clone()));

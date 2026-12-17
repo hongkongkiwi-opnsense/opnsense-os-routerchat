@@ -239,6 +239,136 @@ impl Store {
         .map_err(Into::into)
     }
 
+    // --------------------------------------------------------------- attachments
+
+    pub async fn insert_attachment(
+        &self,
+        conversation_id: &str,
+        filename: &str,
+        mime: &str,
+        kind: &str,
+        data: &[u8],
+        text_content: Option<&str>,
+    ) -> AppResult<AttachmentMeta> {
+        let id = Uuid::new_v4().to_string();
+        let ts = now();
+        let size = data.len() as i64;
+        sqlx::query(
+            "INSERT INTO attachments (id, conversation_id, filename, mime, kind, size, data, text_content, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(conversation_id)
+        .bind(filename)
+        .bind(mime)
+        .bind(kind)
+        .bind(size)
+        .bind(data)
+        .bind(text_content)
+        .bind(&ts)
+        .execute(&self.pool)
+        .await?;
+        Ok(AttachmentMeta {
+            id,
+            conversation_id: conversation_id.to_string(),
+            message_id: None,
+            filename: filename.to_string(),
+            mime: mime.to_string(),
+            kind: kind.to_string(),
+            size,
+            created_at: ts,
+        })
+    }
+
+    pub async fn list_attachments_for_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> AppResult<Vec<AttachmentMeta>> {
+        sqlx::query_as::<_, AttachmentMeta>(
+            "SELECT id, conversation_id, message_id, filename, mime, kind, size, created_at
+             FROM attachments WHERE conversation_id = ? ORDER BY created_at ASC",
+        )
+        .bind(conversation_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn list_attachments_for_message(
+        &self,
+        message_id: &str,
+    ) -> AppResult<Vec<AttachmentBlob>> {
+        sqlx::query_as::<_, AttachmentBlob>(
+            "SELECT id, conversation_id, message_id, filename, mime, kind, size, data, text_content, created_at
+             FROM attachments WHERE message_id = ? ORDER BY created_at ASC",
+        )
+        .bind(message_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn get_attachment(&self, id: &str) -> AppResult<Option<AttachmentBlob>> {
+        sqlx::query_as::<_, AttachmentBlob>(
+            "SELECT id, conversation_id, message_id, filename, mime, kind, size, data, text_content, created_at
+             FROM attachments WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Validate that all attachment ids belong to the conversation and are not
+    /// already linked to a message.
+    pub async fn validate_attachments(
+        &self,
+        conversation_id: &str,
+        ids: &[String],
+    ) -> AppResult<()> {
+        let mut seen = std::collections::HashSet::new();
+        for id in ids {
+            if !seen.insert(id) {
+                return Err(AppError::bad_request("duplicate attachment id"));
+            }
+            let found: Option<(String,)> = sqlx::query_as(
+                "SELECT id FROM attachments WHERE id = ? AND conversation_id = ? AND message_id IS NULL",
+            )
+            .bind(id)
+            .bind(conversation_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if found.is_none() {
+                return Err(AppError::bad_request(
+                    "attachment is missing, already used, or belongs to another conversation",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn link_attachments(
+        &self,
+        conversation_id: &str,
+        ids: &[String],
+        message_id: &str,
+    ) -> AppResult<()> {
+        for id in ids {
+            let res = sqlx::query(
+                "UPDATE attachments SET message_id = ? WHERE id = ? AND conversation_id = ? AND message_id IS NULL",
+            )
+            .bind(message_id)
+            .bind(id)
+            .bind(conversation_id)
+            .execute(&self.pool)
+            .await?;
+            if res.rows_affected() == 0 {
+                return Err(AppError::bad_request("attachment could not be linked to message"));
+            }
+        }
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- tool calls
 
     #[allow(clippy::too_many_arguments)]

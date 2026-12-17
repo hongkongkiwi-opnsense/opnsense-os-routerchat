@@ -16,7 +16,7 @@ use crate::events::{EventHub, ServerEvent};
 use crate::opnsense::OpnsenseApi;
 use crate::plan::{draft_step_from_tool, DraftStep, PlanEngine, PlanView};
 use crate::providers::jev::JevClient;
-use crate::providers::{LlmBackend, LlmMessage, LlmRequest, LlmToolCall, LlmToolSpec};
+use crate::providers::{LlmAttachment, LlmBackend, LlmMessage, LlmRequest, LlmRole, LlmToolCall, LlmToolSpec};
 use crate::security::{redact_json_owned, redact_text};
 use crate::store::{SecretBox, Store};
 use crate::tools::executor::{default_step_title, execute_read, preview_write, validate_write};
@@ -109,13 +109,25 @@ impl AgentService {
         &self.store
     }
 
-    /// Run one user turn to completion. Events are published to the
-    /// conversation's SSE hub as work progresses.
+    /// Run one user turn with no attachments.
     pub async fn run_turn(
         &self,
         conversation_id: &str,
         user_text: &str,
         actor: &str,
+    ) -> AppResult<TurnOutcome> {
+        self.run_turn_with_attachments(conversation_id, user_text, actor, Vec::new())
+            .await
+    }
+
+    /// Run one user turn to completion. Events are published to the
+    /// conversation's SSE hub as work progresses.
+    pub async fn run_turn_with_attachments(
+        &self,
+        conversation_id: &str,
+        user_text: &str,
+        actor: &str,
+        attachment_ids: Vec<String>,
     ) -> AppResult<TurnOutcome> {
         let conv = self
             .store
@@ -126,8 +138,8 @@ impl AgentService {
         if mode != "ask" && mode != "configure" {
             return Err(AppError::internal(format!("unknown conversation mode {mode}")));
         }
-        let user_text = user_text.trim();
-        if user_text.is_empty() {
+        let user_text = user_text.trim().to_string();
+        if user_text.is_empty() && attachment_ids.is_empty() {
             return Err(AppError::bad_request("message cannot be empty"));
         }
         if user_text.chars().count() > self.limits.max_message_chars {
@@ -136,11 +148,21 @@ impl AgentService {
                 self.limits.max_message_chars
             )));
         }
+        let content_for_storage = if user_text.is_empty() {
+            "(attached files)".to_string()
+        } else {
+            user_text.clone()
+        };
         let turn_id = Uuid::new_v4().to_string();
         let user_message = self
             .store
-            .insert_message(conversation_id, "user", user_text, None)
+            .insert_message(conversation_id, "user", &content_for_storage, None)
             .await?;
+        if !attachment_ids.is_empty() {
+            self.store
+                .link_attachments(conversation_id, &attachment_ids, &user_message.id)
+                .await?;
+        }
         self.events.publish(
             conversation_id,
             ServerEvent::TurnStarted {
@@ -151,31 +173,62 @@ impl AgentService {
         );
 
         let token_saver = token_saver::load(&self.store).await;
-        if let Some(command_reply) = self
-            .handle_slash_command(conversation_id, user_text, &token_saver)
-            .await?
-        {
-            return self
-                .complete_turn(
-                    conversation_id,
-                    &turn_id,
-                    actor,
-                    mode,
-                    &command_reply,
-                    None,
-                    "[]".into(),
-                )
-                .await;
+        if attachment_ids.is_empty() {
+            if let Some(command_reply) = self
+                .handle_slash_command(conversation_id, &user_text, &token_saver)
+                .await?
+            {
+                return self
+                    .complete_turn(
+                        conversation_id,
+                        &turn_id,
+                        actor,
+                        mode,
+                        &command_reply,
+                        None,
+                        "[]".into(),
+                    )
+                    .await;
+            }
         }
 
         let history = self.store.list_messages(conversation_id).await?;
         let (mut messages, trimmed_count, trimmed_summary) =
             token_saver::build_history_with_summary(&history, &token_saver);
+        if !attachment_ids.is_empty() {
+            let blobs = self
+                .store
+                .list_attachments_for_message(&user_message.id)
+                .await?;
+            let ctx = crate::attachments::model_context(&blobs);
+            let images: Vec<LlmAttachment> = ctx
+                .images
+                .into_iter()
+                .map(|img| LlmAttachment {
+                    mime: img.mime,
+                    name: img.name,
+                    data_base64: img.data_base64,
+                })
+                .collect();
+            if let Some(last_user) = messages
+                .iter_mut()
+                .rev()
+                .find(|m| matches!(m.role, LlmRole::User))
+            {
+                last_user.text.push_str(&ctx.text_suffix);
+                last_user.attachments.extend(images);
+            } else {
+                messages.push(
+                    LlmMessage::user(format!("{content_for_storage}{}", ctx.text_suffix))
+                        .with_attachments(images),
+                );
+            }
+        }
         let system = self
             .build_system_prompt(
                 conversation_id,
                 mode,
-                user_text,
+                &user_text,
                 &token_saver,
                 trimmed_count,
                 &trimmed_summary,
@@ -313,7 +366,7 @@ impl AgentService {
         if !pending_steps.is_empty() {
             let title = plan_title
                 .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| derive_title(user_text));
+                .unwrap_or_else(|| derive_title(&user_text));
             let summary = plan_summary
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| {
@@ -1044,6 +1097,7 @@ pub fn spawn_turn(
     conversation_id: String,
     user_text: String,
     actor: String,
+    attachment_ids: Vec<String>,
     turn_guard: ActiveTurnGuard,
 ) {
     let events = agent.events().clone();
@@ -1052,7 +1106,7 @@ pub fn spawn_turn(
         let _turn_guard = turn_guard;
         let started = Utc::now();
         match agent
-            .run_turn(&conversation_id, &user_text, &actor)
+            .run_turn_with_attachments(&conversation_id, &user_text, &actor, attachment_ids)
             .await
         {
             Ok(outcome) => {
@@ -1325,6 +1379,56 @@ mod tests {
         assert_eq!(plan.title, "Allow guest subnet to the internet");
         assert!(outcome.content.contains("nothing has been applied yet") || outcome.content.contains("Nothing has been applied yet"));
         assert!(outcome.content.contains("proposed firewall rule"));
+    }
+
+    #[tokio::test]
+    async fn attachments_are_linked_and_ingested_for_the_turn() {
+        let llm = MockLlm::new(vec![LlmResponse {
+            text: "Read the attachment.".into(),
+            reasoning: None,
+            tool_calls: vec![],
+            usage: LlmUsage::default(),
+            stop_reason: None,
+        }]);
+        let h = harness(llm).await;
+        let txt = h
+            .store
+            .insert_attachment(
+                &h.conv_id,
+                "router.log",
+                "text/plain",
+                "text",
+                b"WAN gateway 192.168.1.1 password=topsecret",
+                Some("WAN gateway 192.168.1.1 password=topsecret"),
+            )
+            .await
+            .unwrap();
+        let img = h
+            .store
+            .insert_attachment(&h.conv_id, "shot.png", "image/png", "image", b"abc", None)
+            .await
+            .unwrap();
+        let ids = vec![txt.id.clone(), img.id.clone()];
+        h.agent
+            .run_turn_with_attachments(&h.conv_id, "What is in these?", "alice", ids)
+            .await
+            .unwrap();
+        let reqs = h.llm.requests.lock().unwrap();
+        let last_user = reqs[0]
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, LlmRole::User))
+            .unwrap();
+        assert!(last_user.text.contains("WAN gateway 192.168.1.1"));
+        assert!(last_user.text.contains("<attachment filename=\"router.log\""));
+        assert!(!last_user.text.contains("topsecret"), "attachment text must be redacted");
+        assert!(last_user.text.contains("Attached image"));
+        assert_eq!(last_user.attachments.len(), 1);
+        assert_eq!(last_user.attachments[0].mime, "image/png");
+        assert_eq!(last_user.attachments[0].data_base64, "YWJj");
+        let stored = h.store.list_attachments_for_conversation(&h.conv_id).await.unwrap();
+        assert!(stored.iter().all(|a| a.message_id.is_some()));
     }
 
     #[tokio::test]
