@@ -88,6 +88,9 @@ def main():
     check("page-services-routerchat-configure" in session_php, "SessionController must derive scope from ACL")
 
     ctl_path = ROOT / "src/opnsense/scripts/OPNsense/RouterChat/routerchat-ctl.py"
+    gitignore = read(".gitignore")
+    check("routerchat-ctl.py" not in gitignore,
+          ".gitignore must not ignore the required routerchat-ctl.py source helper")
     ctl = ctl_path.read_text()
     check("routerchat-internal.sock" in ctl, "ctl helper missing internal socket path")
     check("/conf/config.xml" in ctl, "ctl helper missing config.xml read")
