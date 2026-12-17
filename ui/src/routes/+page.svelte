@@ -18,6 +18,7 @@
     MessageView,
     PlanView,
     ArtifactView,
+    AttachmentMeta,
     ToolCallView,
     LiveTool,
     ProviderView
@@ -50,6 +51,7 @@
   let messages = $state<MessageView[]>([]);
   let plans = $state<PlanView[]>([]);
   let artifacts = $state<ArtifactView[]>([]);
+  let attachments = $state<AttachmentMeta[]>([]);
   let persistedTools = $state<ToolCallView[]>([]);
   let liveTools = $state<LiveTool[]>([]);
 
@@ -93,6 +95,7 @@
       messages = [];
       plans = [];
       artifacts = [];
+      attachments = [];
       persistedTools = [];
       liveTools = [];
       streaming = false;
@@ -107,6 +110,7 @@
       messages = [];
       plans = [];
       artifacts = [];
+      attachments = [];
       persistedTools = [];
       liveTools = [];
       streaming = false;
@@ -139,6 +143,7 @@
     messages = detail.messages;
     plans = detail.plans;
     artifacts = detail.artifacts;
+    attachments = detail.attachments || [];
     persistedTools = detail.tool_calls || [];
   }
 
@@ -152,6 +157,7 @@
     reasoning = '';
     liveTools = [];
     selectedArtifact = null;
+    attachments = [];
     stream?.stop();
     try {
       const detail = await api<ConversationDetail>(`/conversations/${encodeURIComponent(id)}`);
@@ -252,6 +258,7 @@
         reasoning = '';
         liveTools = [];
         loadError = '';
+        void syncConversation();
         break;
       case 'message_delta':
         streamingText += String(event.delta ?? '');
@@ -329,7 +336,7 @@
     }
   }
 
-  async function sendMessage(text: string): Promise<boolean> {
+  async function sendMessage(text: string, attachmentIds: string[] = []): Promise<boolean> {
     if (!app.token) {
       app.toast('Not authenticated', 'error');
       return false;
@@ -348,7 +355,7 @@
     const optimistic: MessageView = {
       id: `local-${Date.now()}`,
       role: 'user',
-      content: text,
+      content: text.trim() || '(attached files)',
       parts: [],
       created_at: new Date().toISOString(),
       pending: true
@@ -357,7 +364,7 @@
     try {
       await api(
         `/conversations/${encodeURIComponent(currentId)}/messages`,
-        jsonBody({ content: text })
+        jsonBody({ content: text, attachment_ids: attachmentIds })
       );
       sending = false;
       if (conversation && conversation.title === 'New chat') {
@@ -548,6 +555,7 @@
       send={(text) => sendMessage(text)}
       disabled={!app.token || quickBusy}
       streaming={busy}
+      conversationId=""
       placeholder="Describe what you want to know or change on the firewall…"
     />
   {:else}
@@ -696,6 +704,7 @@
         {reasoning}
         {liveTools}
         {plans}
+        {attachments}
         onopenmermaid={openInlineMermaid}
         onplanupdate={onPlanUpdate}
         onspeak={speakReply}
@@ -703,9 +712,10 @@
     {/if}
 
     <Composer
-      send={(text) => sendMessage(text)}
+      send={(text, attachmentIds) => sendMessage(text, attachmentIds)}
       disabled={loading || !conversation}
       streaming={busy}
+      conversationId={currentId}
       placeholder={
         conversation?.mode === 'configure'
           ? 'Describe the change you want; it becomes an approvable plan…'

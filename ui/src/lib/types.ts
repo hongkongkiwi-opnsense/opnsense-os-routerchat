@@ -91,11 +91,23 @@ export interface LiveTool {
   started_at: string;
 }
 
+export interface AttachmentMeta {
+  id: string;
+  conversation_id: string;
+  message_id?: string | null;
+  filename: string;
+  mime: string;
+  kind: string;
+  size: number;
+  created_at: string;
+}
+
 export interface ConversationDetail {
   conversation: Conversation;
   messages: MessageView[];
   plans: PlanView[];
   artifacts: ArtifactView[];
+  attachments?: AttachmentMeta[];
   tool_calls: ToolCallView[];
 }
 

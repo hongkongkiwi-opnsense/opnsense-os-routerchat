@@ -116,6 +116,7 @@
   let retMaxAudit = $state(5000);
   let retAuditDays = $state(90);
   let retToolDays = $state(30);
+  let retAttachmentDays = $state(30);
   let retSaving = $state(false);
   let retPruning = $state(false);
   let retError = $state('');
@@ -127,6 +128,7 @@
     messages: number;
     plans: number;
     artifacts: number;
+    attachments: number;
     tool_calls: number;
     audit_rows: number;
   } | null>(null);
@@ -171,6 +173,7 @@
         if (typeof r.max_audit_rows === 'number') retMaxAudit = r.max_audit_rows;
         if (typeof r.audit_retention_days === 'number') retAuditDays = r.audit_retention_days;
         if (typeof r.tool_retention_days === 'number') retToolDays = r.tool_retention_days;
+        if (typeof r.attachment_retention_days === 'number') retAttachmentDays = r.attachment_retention_days;
       }
       const soulSetting = (settingsRes.settings || []).find((s) => s.key === 'soul_md')?.value;
       if (typeof soulSetting === 'string') soulMd = soulSetting;
@@ -451,7 +454,8 @@
           max_messages_per_conversation: Number(retMaxMessages) || 400,
           max_audit_rows: Number(retMaxAudit) || 5000,
           audit_retention_days: Number(retAuditDays) || 90,
-          tool_retention_days: Number(retToolDays) || 30
+          tool_retention_days: Number(retToolDays) || 30,
+          attachment_retention_days: Number(retAttachmentDays) || 30
         }
       }));
       retSaved = 'Saved. Pruning runs at startup, every 6 hours, and when you click Prune now.';
@@ -476,8 +480,8 @@
         jsonBody({})
       );
       const r = res.report || {};
-      const total = r.total_deleted ?? ((r.conversations_deleted || 0) + (r.messages_deleted || 0) + (r.tool_calls_deleted || 0) + (r.audit_rows_deleted || 0) + (r.orphan_rows_deleted || 0));
-      retSaved = `Pruned ${total} old row(s): conversations ${r.conversations_deleted || 0}, messages ${r.messages_deleted || 0}, tool calls ${r.tool_calls_deleted || 0}, audit ${r.audit_rows_deleted || 0}.`;
+      const total = r.total_deleted ?? ((r.conversations_deleted || 0) + (r.messages_deleted || 0) + (r.tool_calls_deleted || 0) + (r.audit_rows_deleted || 0) + (r.orphan_rows_deleted || 0) + ((r as any).attachments_deleted || 0));
+      retSaved = `Pruned ${total} old row(s): conversations ${r.conversations_deleted || 0}, messages ${r.messages_deleted || 0}, tool calls ${r.tool_calls_deleted || 0}, audit ${r.audit_rows_deleted || 0}, attachments ${(r as any).attachments_deleted || 0}.`;
       app.toast('Storage pruned.', 'success');
       await loadStorageStats();
     } catch (e) {
@@ -810,6 +814,7 @@
             <span class="badge">messages {storageStats.messages}</span>
             <span class="badge">plans {storageStats.plans}</span>
             <span class="badge">artifacts {storageStats.artifacts}</span>
+            <span class="badge">attachments {storageStats.attachments ?? 0}</span>
             <span class="badge">tool calls {storageStats.tool_calls}</span>
             <span class="badge">audit {storageStats.audit_rows}</span>
             <span class="badge mono">WAL {fmtBytes(storageStats.wal_size_bytes)}</span>
@@ -842,6 +847,10 @@
           <div class="field">
             <label for="ret-tool-days">Tool-call retention (days)</label>
             <input id="ret-tool-days" type="number" min="1" max="3650" bind:value={retToolDays} />
+          </div>
+          <div class="field">
+            <label for="ret-attach-days">Attachment retention (days)</label>
+            <input id="ret-attach-days" type="number" min="1" max="3650" bind:value={retAttachmentDays} />
           </div>
         </div>
         {#if retError}

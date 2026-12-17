@@ -1,4 +1,5 @@
 import { app } from './state.svelte';
+import type { AttachmentMeta } from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -110,6 +111,30 @@ export function putBody(value: unknown): RequestInit {
 
 export function deleteReq(): RequestInit {
   return { method: 'DELETE' };
+}
+
+export async function uploadAttachment(conversationId: string, file: File): Promise<AttachmentMeta> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  const data_base64 = btoa(binary);
+  const res = await api<{ attachment: AttachmentMeta }>(
+    `/conversations/${encodeURIComponent(conversationId)}/attachments`,
+    jsonBody({
+      filename: file.name || 'attachment',
+      mime: file.type || 'application/octet-stream',
+      data_base64
+    })
+  );
+  return res.attachment;
+}
+
+export async function fetchAttachmentBlob(id: string): Promise<Blob> {
+  const response = await apiFetch(`/attachments/${encodeURIComponent(id)}`);
+  return response.blob();
 }
 
 export function errorMessage(e: unknown): string {

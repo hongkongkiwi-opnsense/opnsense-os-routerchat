@@ -2,7 +2,8 @@
   import type {
     MessageView,
     PlanView,
-    LiveTool
+    LiveTool,
+    AttachmentMeta
   } from '$lib/types';
   import { formatTime } from '$lib/state.svelte';
   import {
@@ -15,6 +16,7 @@
   import Markdown from './Markdown.svelte';
   import ToolCallCard from './ToolCallCard.svelte';
   import PlanCard from './PlanCard.svelte';
+  import AttachmentList from './AttachmentList.svelte';
   import { app } from '$lib/state.svelte';
 
   let {
@@ -24,6 +26,7 @@
     reasoning,
     liveTools,
     plans,
+    attachments = [],
     onopenmermaid,
     onplanupdate,
     onspeak
@@ -34,10 +37,15 @@
     reasoning: string;
     liveTools: LiveTool[];
     plans: PlanView[];
+    attachments?: AttachmentMeta[];
     onopenmermaid?: (code: string) => void;
     onplanupdate?: (plan: PlanView) => void;
     onspeak?: (text: string) => void;
   } = $props();
+
+  function attachmentsFor(messageId: string): AttachmentMeta[] {
+    return attachments.filter((a) => a.message_id === messageId);
+  }
 
   let plansById = $derived(new Map(plans.map((p) => [p.id, p])));
 
@@ -100,6 +108,7 @@
               {/if}
             </div>
           {/if}
+          <AttachmentList attachments={attachmentsFor(message.id)} />
           <div class="msg-meta">
             <span>{formatTime(message.created_at)}</span>
             <span class="msg-actions">

@@ -1489,6 +1489,108 @@ textarea {
   color: var(--text-faint);
 }
 
+.composer-wrap.dragging .composer {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composer-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  font-size: 11.5px;
+  max-width: 100%;
+}
+
+.composer-attachment img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.composer-attachment .attachment-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-error {
+  color: var(--danger);
+}
+
+.attachment-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  width: 100%;
+}
+
+.msg-user .attachment-row {
+  justify-content: flex-end;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.attachment-chip .attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.attachment-thumb {
+  display: block;
+  width: 132px;
+  height: 98px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-panel);
+}
+
+.attachment-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+svg.spin {
+  animation: rc-spin 1s linear infinite;
+}
+
+@keyframes rc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .mic-listening {
   color: var(--danger) !important;
   animation: pulse 1.2s ease-in-out infinite;
@@ -1695,6 +1797,12 @@ table.data tr:last-child td {
 @media (max-width: 860px) {
   .app-shell {
     grid-template-columns: 1fr;
+    height: 100vh;
+    height: 100dvh;
+  }
+  .main {
+    min-width: 0;
+    min-height: 0;
   }
   .sidebar {
     position: fixed;
@@ -1706,6 +1814,7 @@ table.data tr:last-child td {
     transform: translateX(-105%);
     transition: transform 160ms ease;
     box-shadow: 18px 0 50px var(--shadow-color);
+    padding-bottom: env(safe-area-inset-bottom, 0);
   }
   .sidebar.open {
     transform: translateX(0);
@@ -1718,19 +1827,30 @@ table.data tr:last-child td {
     border: none;
   }
   .topbar {
-    padding: 0 12px;
+    padding: 0 10px;
+  }
+  .topbar-right {
+    gap: 2px;
   }
   .page-pad {
     padding: 16px 14px 32px;
   }
   .messages {
-    padding: 16px 12px 8px;
+    padding: 14px 12px 8px;
+  }
+  .msg {
+    gap: 8px;
   }
   .msg-body {
-    max-width: 92%;
+    max-width: 100%;
+    min-width: 0;
   }
   .composer-wrap {
-    padding: 8px 12px 12px;
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0));
+  }
+  .composer {
+    max-width: 100%;
+    padding: 8px 10px;
   }
   .msg-avatar {
     display: none;
@@ -1738,6 +1858,92 @@ table.data tr:last-child td {
   .audit-item {
     grid-template-columns: 1fr;
     gap: 4px;
+  }
+  .chat-header {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .plan-card {
+    padding: 12px;
+  }
+  .plan-head,
+  .plan-title-row,
+  .provider-head,
+  .section-title {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .settings-grid .card-pad,
+  .card-pad {
+    padding: 13px;
+  }
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .composer-bar {
+    flex-wrap: wrap;
+  }
+  .composer-hint {
+    display: none;
+  }
+  .composer-actions {
+    width: 100%;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .composer textarea,
+  .field input,
+  .field select,
+  .field textarea {
+    font-size: 16px;
+    min-height: 40px;
+  }
+  .btn {
+    min-height: 36px;
+  }
+  .icon-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .msg-bubble {
+    max-width: 100%;
+  }
+  .attachment-thumb {
+    width: 104px;
+    height: 78px;
+  }
+  .attachment-chip .attachment-name {
+    max-width: 130px;
+  }
+  .composer-attachment .attachment-name {
+    max-width: 110px;
+  }
+  .artifact-drawer {
+    width: 100vw;
+    max-width: 100vw;
+    border-left: none;
+  }
+  .artifact-head {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+  }
+  .artifact-body {
+    padding: 12px;
+  }
+  .metrics-grid {
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  }
+  .artifact-strip {
+    padding: 6px 12px 0;
+  }
+  .chat-header .row {
+    flex-wrap: wrap;
+  }
+  .page {
+    padding-left: 0;
+    padding-right: 0;
   }
 }
 
