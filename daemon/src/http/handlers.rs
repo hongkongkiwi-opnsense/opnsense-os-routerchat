@@ -109,6 +109,8 @@ fn api_routes() -> Router<AppState> {
         .route("/notes/{id}", delete(delete_note))
         .route("/audit", get(list_audit))
         .route("/artifacts/{id}", get(get_artifact))
+        .route("/maintenance/stats", get(maintenance_stats))
+        .route("/maintenance/prune", post(maintenance_prune))
 }
 
 // ------------------------------------------------------------------ auth / meta
@@ -821,6 +823,43 @@ async fn list_audit(
         })
         .collect();
     Ok(Json(json!({ "audit": views })))
+}
+
+// --------------------------------------------------------------- maintenance
+
+async fn maintenance_stats(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let stats = crate::retention::storage_stats(&state.store).await?;
+    let settings = crate::retention::load(&state.store).await;
+    Ok(Json(json!({
+        "stats": stats,
+        "settings": settings
+    })))
+}
+
+async fn maintenance_prune(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let settings = crate::retention::load(&state.store).await;
+    let report = crate::retention::prune(&state.store, &settings).await?;
+    let _ = state
+        .store
+        .insert_audit(
+            &claims.sub,
+            "maintenance.pruned",
+            None,
+            None,
+            None,
+            Some(&format!("{} rows", report.total_deleted())),
+            &json!({}),
+        )
+        .await;
+    Ok(Json(json!({"report": report})))
 }
 
 async fn get_artifact(

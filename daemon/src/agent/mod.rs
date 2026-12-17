@@ -169,9 +169,17 @@ impl AgentService {
         }
 
         let history = self.store.list_messages(conversation_id).await?;
-        let (mut messages, trimmed_count) = token_saver::build_history(&history, &token_saver);
+        let (mut messages, trimmed_count, trimmed_summary) =
+            token_saver::build_history_with_summary(&history, &token_saver);
         let system = self
-            .build_system_prompt(conversation_id, mode, user_text, &token_saver, trimmed_count)
+            .build_system_prompt(
+                conversation_id,
+                mode,
+                user_text,
+                &token_saver,
+                trimmed_count,
+                &trimmed_summary,
+            )
             .await;
 
         let available: Vec<&crate::tools::ToolSpec> = self.tools.for_mode(mode);
@@ -802,6 +810,7 @@ impl AgentService {
         user_text: &str,
         token_saver: &TokenSaverSettings,
         trimmed_count: usize,
+        trimmed_summary: &str,
     ) -> String {
         let notes = self.store.list_notes().await.unwrap_or_default();
         let soul_override = self
@@ -851,7 +860,13 @@ You help the operator inspect, understand, troubleshoot and safely change router
         );
         prompt.push_str(knowledge::OPNSENSE_KNOWLEDGE);
         prompt.push_str("\n\n");
-        if trimmed_count > 0 {
+        if !trimmed_summary.trim().is_empty() {
+            prompt.push_str(
+                "Context compaction summary (older turns were trimmed from visible history by the token saver; full data remains in storage):\n",
+            );
+            prompt.push_str(trimmed_summary.trim());
+            prompt.push_str("\n\n");
+        } else if trimmed_count > 0 {
             prompt.push_str(&format!(
                 "Context note: {trimmed_count} older message(s) were trimmed by the token saver; rely on the recent messages and tool reads.\n\n"
             ));

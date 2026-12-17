@@ -75,6 +75,8 @@ pub struct ServerConfig {
     /// Development-only TCP listener overriding `internal_socket` when set.
     pub internal_listen: Option<String>,
     pub log_file: Option<PathBuf>,
+    /// Rotate the log file once it exceeds this size (default 5 MiB).
+    pub log_max_bytes: u64,
     pub token_ttl_secs: u64,
     pub max_parallel_turns: usize,
 }
@@ -89,6 +91,7 @@ impl Default for ServerConfig {
             listen: None,
             internal_listen: None,
             log_file: None,
+            log_max_bytes: 5 * 1024 * 1024,
             token_ttl_secs: 3600,
             max_parallel_turns: 2,
         }

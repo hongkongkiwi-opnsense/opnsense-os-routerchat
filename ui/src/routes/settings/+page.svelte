@@ -109,6 +109,28 @@
   let soulError = $state('');
   let soulSaved = $state('');
 
+  // Retention / storage stats
+  let retEnabled = $state(true);
+  let retMaxConvs = $state(100);
+  let retMaxMessages = $state(400);
+  let retMaxAudit = $state(5000);
+  let retAuditDays = $state(90);
+  let retToolDays = $state(30);
+  let retSaving = $state(false);
+  let retPruning = $state(false);
+  let retError = $state('');
+  let retSaved = $state('');
+  let storageStats = $state<{
+    db_size_bytes: number;
+    wal_size_bytes: number;
+    conversations: number;
+    messages: number;
+    plans: number;
+    artifacts: number;
+    tool_calls: number;
+    audit_rows: number;
+  } | null>(null);
+
   let jevProviders = $derived(providers.filter((p) => p.transport === 'jev'));
   let genaiProviders = $derived(providers.filter((p) => p.transport === 'genai'));
 
@@ -139,6 +161,16 @@
           language: typeof v.language === 'string' ? v.language : app.voice.language,
           rate: typeof v.rate === 'number' ? v.rate : app.voice.rate
         });
+      }
+      const retention = (settingsRes.settings || []).find((s) => s.key === 'retention')?.value;
+      if (retention && typeof retention === 'object') {
+        const r = retention as Record<string, unknown>;
+        if (typeof r.enabled === 'boolean') retEnabled = r.enabled;
+        if (typeof r.max_conversations === 'number') retMaxConvs = r.max_conversations;
+        if (typeof r.max_messages_per_conversation === 'number') retMaxMessages = r.max_messages_per_conversation;
+        if (typeof r.max_audit_rows === 'number') retMaxAudit = r.max_audit_rows;
+        if (typeof r.audit_retention_days === 'number') retAuditDays = r.audit_retention_days;
+        if (typeof r.tool_retention_days === 'number') retToolDays = r.tool_retention_days;
       }
       const soulSetting = (settingsRes.settings || []).find((s) => s.key === 'soul_md')?.value;
       if (typeof soulSetting === 'string') soulMd = soulSetting;
@@ -173,6 +205,7 @@
       }
       await searchCatalog();
       await loadOpnsenseSettings();
+      if (app.hasScope('configure')) void loadStorageStats();
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -391,6 +424,75 @@
     } finally {
       jevTesting = false;
     }
+  }
+
+  async function loadStorageStats() {
+    try {
+      const res = await api<{ stats: NonNullable<typeof storageStats> }>('/maintenance/stats');
+      storageStats = res.stats;
+    } catch {
+      // stats are optional UI detail
+    }
+  }
+
+  async function saveRetention() {
+    retError = '';
+    retSaved = '';
+    if (!app.hasScope('configure')) {
+      retError = 'Configure scope is required to change retention settings.';
+      return;
+    }
+    retSaving = true;
+    try {
+      await api('/settings/retention', putBody({
+        value: {
+          enabled: retEnabled,
+          max_conversations: Number(retMaxConvs) || 100,
+          max_messages_per_conversation: Number(retMaxMessages) || 400,
+          max_audit_rows: Number(retMaxAudit) || 5000,
+          audit_retention_days: Number(retAuditDays) || 90,
+          tool_retention_days: Number(retToolDays) || 30
+        }
+      }));
+      retSaved = 'Saved. Pruning runs at startup, every 6 hours, and when you click Prune now.';
+      app.toast('Retention settings saved.', 'success');
+      await loadStorageStats();
+    } catch (e) {
+      retError = errorMessage(e);
+    } finally {
+      retSaving = false;
+    }
+  }
+
+  async function pruneNow() {
+    retError = '';
+    retSaved = '';
+    if (busyId) return;
+    busyId = 'prune';
+    retPruning = true;
+    try {
+      const res = await api<{ report: { total_deleted?: number; conversations_deleted?: number; messages_deleted?: number; tool_calls_deleted?: number; audit_rows_deleted?: number; orphan_rows_deleted?: number } }>(
+        '/maintenance/prune',
+        jsonBody({})
+      );
+      const r = res.report || {};
+      const total = r.total_deleted ?? ((r.conversations_deleted || 0) + (r.messages_deleted || 0) + (r.tool_calls_deleted || 0) + (r.audit_rows_deleted || 0) + (r.orphan_rows_deleted || 0));
+      retSaved = `Pruned ${total} old row(s): conversations ${r.conversations_deleted || 0}, messages ${r.messages_deleted || 0}, tool calls ${r.tool_calls_deleted || 0}, audit ${r.audit_rows_deleted || 0}.`;
+      app.toast('Storage pruned.', 'success');
+      await loadStorageStats();
+    } catch (e) {
+      retError = errorMessage(e);
+    } finally {
+      busyId = '';
+      retPruning = false;
+    }
+  }
+
+  function fmtBytes(bytes: number): string {
+    if (!bytes) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
   }
 
   async function saveSoul() {
@@ -681,6 +783,81 @@
           </button>
           <button class="btn" onclick={() => (soulMd = '')} disabled={soulSaving || !soulMd}>Clear override</button>
           <span class="faint small">Stored in daemon settings; built-in SOUL.md is compiled into the daemon.</span>
+        </div>
+      </section>
+
+      <!-- Retention / storage -->
+      <section class="card card-pad">
+        <div class="section-title">
+          <h2><Database size={17} style="display:inline; vertical-align:-3px" /> Storage &amp; retention</h2>
+          <div class="row">
+            {#if storageStats}
+              <span class="badge">DB {fmtBytes(storageStats.db_size_bytes + storageStats.wal_size_bytes)}</span>
+            {/if}
+            <button class="btn btn-sm" onclick={loadStorageStats} disabled={!app.hasScope('configure')}>
+              <RefreshCw size={13} /> Refresh
+            </button>
+          </div>
+        </div>
+        <p class="muted small" style="margin-top: -4px">
+          Keep the router's SQLite database and logs bounded. Retention runs at startup and every 6 hours;
+          conversations with pending/awaiting plans are never pruned. Visible context is compacted separately
+          by Token savers.
+        </p>
+        {#if storageStats}
+          <div class="row wrap" style="margin-top: 10px">
+            <span class="badge">conversations {storageStats.conversations}</span>
+            <span class="badge">messages {storageStats.messages}</span>
+            <span class="badge">plans {storageStats.plans}</span>
+            <span class="badge">artifacts {storageStats.artifacts}</span>
+            <span class="badge">tool calls {storageStats.tool_calls}</span>
+            <span class="badge">audit {storageStats.audit_rows}</span>
+            <span class="badge mono">WAL {fmtBytes(storageStats.wal_size_bytes)}</span>
+          </div>
+        {/if}
+        <div class="form-grid" style="margin-top: 10px">
+          <label class="row" style="gap: 9px; cursor: pointer">
+            <input type="checkbox" bind:checked={retEnabled} />
+            <div>
+              <strong>Enable automatic retention</strong>
+              <div class="faint small">Prune old conversations, messages, tool calls and audit rows.</div>
+            </div>
+          </label>
+          <div class="field">
+            <label for="ret-max-convs">Max conversations kept</label>
+            <input id="ret-max-convs" type="number" min="5" max="5000" bind:value={retMaxConvs} />
+          </div>
+          <div class="field">
+            <label for="ret-max-msgs">Max messages per conversation</label>
+            <input id="ret-max-msgs" type="number" min="10" max="10000" bind:value={retMaxMessages} />
+          </div>
+          <div class="field">
+            <label for="ret-max-audit">Max audit rows</label>
+            <input id="ret-max-audit" type="number" min="100" max="50000" bind:value={retMaxAudit} />
+          </div>
+          <div class="field">
+            <label for="ret-audit-days">Audit retention (days)</label>
+            <input id="ret-audit-days" type="number" min="1" max="3650" bind:value={retAuditDays} />
+          </div>
+          <div class="field">
+            <label for="ret-tool-days">Tool-call retention (days)</label>
+            <input id="ret-tool-days" type="number" min="1" max="3650" bind:value={retToolDays} />
+          </div>
+        </div>
+        {#if retError}
+          <div class="banner banner-error" style="margin-top: 10px">{retError}</div>
+        {/if}
+        {#if retSaved}
+          <div class="banner banner-success" style="margin-top: 10px">{retSaved}</div>
+        {/if}
+        <div class="row wrap" style="margin-top: 12px">
+          <button class="btn btn-primary" onclick={saveRetention} disabled={retSaving || !app.hasScope('configure')}>
+            {#if retSaving}<span class="spinner"></span>{:else}<Save size={14} />{/if} Save retention
+          </button>
+          <button class="btn" onclick={pruneNow} disabled={retPruning || busyId === 'prune' || !app.hasScope('configure')}>
+            {#if retPruning || busyId === 'prune'}<span class="spinner"></span>{:else}<Trash2 size={14} />{/if} Prune now
+          </button>
+          <span class="faint small">Log file rotates at 5 MiB; rc.d also sends logs to syslog.</span>
         </div>
       </section>
 

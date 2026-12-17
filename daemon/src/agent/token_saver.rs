@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use crate::error::AppResult;
 use crate::providers::LlmMessage;
+use crate::security::redact_text;
 use crate::store::models::MessageRow;
 use crate::store::Store;
 
@@ -155,17 +156,27 @@ pub fn build_history(
     rows: &[MessageRow],
     settings: &TokenSaverSettings,
 ) -> (Vec<LlmMessage>, usize) {
+    let (messages, trimmed, _) = build_history_with_summary(rows, settings);
+    (messages, trimmed)
+}
+
+/// Like `build_history` but also returns a bounded, redacted summary of the
+/// trimmed older turns so the model keeps continuity after compaction.
+pub fn build_history_with_summary(
+    rows: &[MessageRow],
+    settings: &TokenSaverSettings,
+) -> (Vec<LlmMessage>, usize, String) {
     let relevant: Vec<&MessageRow> = rows
         .iter()
         .filter(|m| m.role == "user" || m.role == "assistant")
         .collect();
     if !settings.compact_history {
-        return (map_history(&relevant), 0);
+        return (map_history(&relevant), 0, String::new());
     }
     if relevant.len() <= settings.keep_messages {
         let total: usize = relevant.iter().map(|m| m.content.chars().count()).sum();
         if total <= settings.history_budget_chars {
-            return (map_history(&relevant), 0);
+            return (map_history(&relevant), 0, String::new());
         }
     }
 
@@ -182,9 +193,34 @@ pub fn build_history(
         chars += len;
         kept.push(row);
     }
-    let trimmed = relevant.len().saturating_sub(kept.len());
+    let trimmed_count = relevant.len().saturating_sub(kept.len());
+    let trimmed_rows = &relevant[..trimmed_count];
+    let summary = if trimmed_count > 0 {
+        summarize_trimmed(trimmed_rows)
+    } else {
+        String::new()
+    };
     kept.reverse();
-    (map_history(&kept), trimmed)
+    (map_history(&kept), trimmed_count, summary)
+}
+
+fn summarize_trimmed(rows: &[&MessageRow]) -> String {
+    let selected: Vec<&MessageRow> = rows.iter().rev().take(12).copied().collect();
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "Earlier conversation summary ({count} older message(s) trimmed from visible history):",
+        count = rows.len()
+    ));
+    for row in selected.into_iter().rev() {
+        let flat = row.content.replace(['\n', '\r'], " ");
+        let snippet: String = flat.chars().take(180).collect();
+        let snippet = redact_text(snippet.trim());
+        if !snippet.is_empty() {
+            lines.push(format!("- {}: {snippet}", row.role));
+        }
+    }
+    let text = lines.join("\n");
+    text.chars().take(2400).collect()
 }
 
 fn map_history(rows: &[&MessageRow]) -> Vec<LlmMessage> {
@@ -278,6 +314,27 @@ mod tests {
         assert_eq!(trimmed, 1);
         assert_eq!(msgs.last().unwrap().text, "latest");
         assert_eq!(msgs.len(), 2);
+    }
+
+    #[test]
+    fn compaction_summary_preserves_trimmed_context_and_redacts() {
+        let rows = vec![
+            msg("user", "Guest VLAN is 30 and password=hunter2"),
+            msg("assistant", "Noted the guest plan."),
+            msg("user", "latest"),
+        ];
+        let settings = TokenSaverSettings {
+            keep_messages: 1,
+            history_budget_chars: 100_000,
+            ..Default::default()
+        };
+        let (msgs, trimmed, summary) = build_history_with_summary(&rows, &settings);
+        assert_eq!(trimmed, 2);
+        assert_eq!(msgs.len(), 1);
+        assert!(summary.contains("Guest VLAN is 30"));
+        assert!(summary.contains("Noted the guest plan"));
+        assert!(!summary.contains("hunter2"), "summary must redact secrets");
+        assert!(summary.chars().count() <= 2400);
     }
 
     #[test]

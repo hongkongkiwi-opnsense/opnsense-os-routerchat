@@ -127,7 +127,7 @@ async fn run_mint_token(
 
 async fn run_serve(config_path: &Path) -> anyhow::Result<()> {
     let cfg = Config::load(config_path)?;
-    init_tracing(cfg.server.log_file.as_deref())?;
+    init_tracing(cfg.server.log_file.as_deref(), cfg.server.log_max_bytes)?;
     std::fs::create_dir_all(&cfg.server.data_dir)
         .with_context(|| format!("create data dir {}", cfg.server.data_dir.display()))?;
     #[cfg(unix)]
@@ -146,6 +146,26 @@ async fn run_serve(config_path: &Path) -> anyhow::Result<()> {
     let opnsense = OpnsenseClient::from_config(&cfg.opnsense)?;
     let api: Arc<dyn OpnsenseApi> = Arc::new(opnsense);
     let state = AppState::new(cfg.clone(), store, signer, secrets, api).await?;
+
+    // Periodic storage retention (active plans/conversations protected).
+    {
+        let maintenance_store = state.store.clone();
+        tokio::spawn(async move {
+            loop {
+                match routerchatd::retention::run(&maintenance_store).await {
+                    Ok(report) if report.total_deleted() > 0 => {
+                        tracing::info!(
+                            deleted = report.total_deleted(),
+                            "storage retention pruned old rows"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "storage retention failed"),
+                }
+                tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+            }
+        });
+    }
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -351,12 +371,20 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for FileWriter {
     }
 }
 
-fn init_tracing(log_file: Option<&Path>) -> anyhow::Result<()> {
+fn init_tracing(log_file: Option<&Path>, max_bytes: u64) -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     if let Some(path) = log_file {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).ok();
+        }
+        // Keep logs bounded on small router filesystems: rotate once at size.
+        if let Ok(meta) = std::fs::metadata(path) {
+            if max_bytes > 0 && meta.len() >= max_bytes {
+                let rotated = path.with_extension("log.1");
+                let _ = std::fs::remove_file(&rotated);
+                let _ = std::fs::rename(path, rotated);
+            }
         }
         let file = std::fs::OpenOptions::new()
             .create(true)

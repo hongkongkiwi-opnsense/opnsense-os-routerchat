@@ -12,6 +12,7 @@ pub mod http;
 pub mod opnsense;
 pub mod plan;
 pub mod providers;
+pub mod retention;
 pub mod security;
 pub mod store;
 pub mod tools;
