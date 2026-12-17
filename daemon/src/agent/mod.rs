@@ -1,4 +1,5 @@
 pub mod knowledge;
+pub mod soul;
 pub mod token_saver;
 
 use std::sync::Arc;
@@ -771,7 +772,26 @@ impl AgentService {
         trimmed_count: usize,
     ) -> String {
         let notes = self.store.list_notes().await.unwrap_or_default();
+        let soul_override = self
+            .store
+            .get_setting("soul_md")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| match v {
+                Value::String(s) => Some(s),
+                Value::Object(map) => map.get("content").and_then(|x| x.as_str()).map(str::to_string),
+                _ => None,
+            })
+            .filter(|s| !s.trim().is_empty());
         let mut prompt = String::new();
+        prompt.push_str(
+            soul_override
+                .as_deref()
+                .unwrap_or(soul::DEFAULT_SOUL)
+                .trim(),
+        );
+        prompt.push_str("\n\nExecution rules:\n");
         prompt.push_str(
             "You are RouterChat, the on-router operations assistant for this OPNsense firewall.\n\
 You help the operator inspect, understand, troubleshoot and safely change router configuration.\n\n",
@@ -1356,6 +1376,8 @@ mod tests {
         assert!(system.contains("system.inventory"));
         assert!(system.contains("artifact.create"));
         assert!(system.contains("caveman=lite"));
+        assert!(system.contains("Router self-preservation"));
+        assert!(system.contains("on-router operations partner"));
         // artifact.create is available in ask mode; firewall.rule.create is not.
         let names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"artifact.create"));

@@ -103,6 +103,12 @@
   let tsError = $state('');
   let tsSaved = $state('');
 
+  // SOUL.md / system instructions override (empty = built-in SOUL.md)
+  let soulMd = $state('');
+  let soulSaving = $state(false);
+  let soulError = $state('');
+  let soulSaved = $state('');
+
   let jevProviders = $derived(providers.filter((p) => p.transport === 'jev'));
   let genaiProviders = $derived(providers.filter((p) => p.transport === 'genai'));
 
@@ -133,6 +139,11 @@
           language: typeof v.language === 'string' ? v.language : app.voice.language,
           rate: typeof v.rate === 'number' ? v.rate : app.voice.rate
         });
+      }
+      const soulSetting = (settingsRes.settings || []).find((s) => s.key === 'soul_md')?.value;
+      if (typeof soulSetting === 'string') soulMd = soulSetting;
+      else if (soulSetting && typeof soulSetting === 'object' && typeof (soulSetting as Record<string, unknown>).content === 'string') {
+        soulMd = String((soulSetting as Record<string, unknown>).content);
       }
       const tokenSavers = (settingsRes.settings || []).find((s) => s.key === 'token_savers')?.value;
       if (tokenSavers && typeof tokenSavers === 'object') {
@@ -382,6 +393,27 @@
     }
   }
 
+  async function saveSoul() {
+    soulError = '';
+    soulSaved = '';
+    if (!app.hasScope('configure')) {
+      soulError = 'Configure scope is required to change system instructions.';
+      return;
+    }
+    soulSaving = true;
+    try {
+      await api('/settings/soul_md', putBody({ value: { content: soulMd.trim() } }));
+      soulSaved = soulMd.trim()
+        ? 'Saved. Custom instructions apply to future turns.'
+        : 'Custom override cleared. Built-in SOUL.md applies to future turns.';
+      app.toast('System instructions saved.', 'success');
+    } catch (e) {
+      soulError = errorMessage(e);
+    } finally {
+      soulSaving = false;
+    }
+  }
+
   async function saveTokenSavers() {
     tsError = '';
     tsSaved = '';
@@ -616,6 +648,39 @@
             {#if osSaving}<span class="spinner"></span>{:else}<Save size={14} />{/if} Save &amp; apply
           </button>
           <span class="faint small">Saving renders the daemon config and restarts the service.</span>
+        </div>
+      </section>
+
+      <!-- SOUL / system instructions -->
+      <section class="card card-pad">
+        <div class="section-title">
+          <h2><BookOpen size={17} style="display:inline; vertical-align:-3px" /> Soul &amp; system instructions</h2>
+          <span class="badge">SOUL.md</span>
+        </div>
+        <p class="muted small" style="margin-top: -4px">
+          Persona and operating rules injected at the top of every turn. Leave empty to use the
+          built-in <code>SOUL.md</code> (router self-preservation, operator-first truthfulness, tool
+          grounding, safety and presentation rules). Custom text overrides it; never include keys or
+          secrets here.
+        </p>
+        <div class="field" style="margin-top: 10px">
+          <label for="soul-md">Custom system instructions (optional)</label>
+          <textarea id="soul-md" rows="7" maxlength="16000" bind:value={soulMd}
+            placeholder="Leave empty for built-in SOUL.md, or add site-specific house rules and persona…"></textarea>
+          <span class="help">{soulMd.length} / 16000 characters</span>
+        </div>
+        {#if soulError}
+          <div class="banner banner-error" style="margin-top: 10px">{soulError}</div>
+        {/if}
+        {#if soulSaved}
+          <div class="banner banner-success" style="margin-top: 10px">{soulSaved}</div>
+        {/if}
+        <div class="row wrap" style="margin-top: 12px">
+          <button class="btn btn-primary" onclick={saveSoul} disabled={soulSaving || !app.hasScope('configure')}>
+            {#if soulSaving}<span class="spinner"></span>{:else}<Save size={14} />{/if} Save instructions
+          </button>
+          <button class="btn" onclick={() => (soulMd = '')} disabled={soulSaving || !soulMd}>Clear override</button>
+          <span class="faint small">Stored in daemon settings; built-in SOUL.md is compiled into the daemon.</span>
         </div>
       </section>
 

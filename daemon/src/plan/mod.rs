@@ -217,8 +217,14 @@ impl PlanEngine {
                 )));
             }
             // The registry's risk tier is a floor; callers may raise a step to
-            // high-risk but must never lower it.
-            let effective_risk = if step.risk > spec.risk { step.risk } else { spec.risk };
+            // high-risk but must never lower it. Connectivity-sensitive tools
+            // are escalated automatically for router self-preservation.
+            let floor_risk = if step.risk > spec.risk { step.risk } else { spec.risk };
+            let effective_risk = crate::security::policy::assess_write_risk(
+                &step.tool_name,
+                &step.args,
+                floor_risk,
+            );
             if !effective_risk.requires_approval() {
                 return Err(AppError::bad_request(format!(
                     "{} cannot be a plan step at risk {}",
@@ -1057,6 +1063,34 @@ mod tests {
             .unwrap();
         assert_eq!(view.risk, "plan_write");
         assert_eq!(view.steps[0].risk, "plan_write");
+    }
+
+    #[tokio::test]
+    async fn connectivity_sensitive_plan_auto_escalates_to_high_risk() {
+        let api = Arc::new(MockApi::new());
+        let (engine, _store, conv_id) = engine_with(api).await;
+        let step = DraftStep::new(
+            "firewall.rule.create",
+            "Create firewall rule",
+            json!({
+                "description": "Block guest outbound",
+                "interface": "lan",
+                "source_net": "192.168.30.0/24",
+                "destination_net": "any",
+                "action": "block"
+            }),
+            json!({}),
+            RiskTier::PlanWrite,
+        );
+        let view = engine
+            .create_plan(&conv_id, "Block guest", "Connectivity-sensitive rule", vec![step])
+            .await
+            .unwrap();
+        assert_eq!(view.risk, "high_risk");
+        assert_eq!(view.steps[0].risk, "high_risk");
+        // High-risk plans refuse approval without the typed firewall hostname.
+        assert!(engine.approve_and_execute(&view.id, "alice", None).await.is_err());
+        assert_eq!(engine.get_plan(&view.id).await.unwrap().unwrap().status, "pending_approval");
     }
 
     #[tokio::test]
