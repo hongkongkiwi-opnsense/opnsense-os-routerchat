@@ -1,4 +1,5 @@
 import { app } from './state.svelte';
+import { api, apiFetch, jsonBody } from './api';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -140,3 +141,41 @@ export function speakingNow(): boolean {
 }
 
 export { currentUtterance };
+
+/** Server-side speech-to-text via OpenAI-compatible /audio/transcriptions. */
+export async function serverStt(blob: Blob, language?: string): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  const data_base64 = btoa(binary);
+  const ext = blob.type.includes('wav')
+    ? 'wav'
+    : blob.type.includes('ogg')
+      ? 'ogg'
+      : blob.type.includes('mp4')
+        ? 'mp4'
+        : 'webm';
+  const res = await api<{ text: string }>(
+    '/audio/stt',
+    jsonBody({
+      data_base64,
+      filename: `recording.${ext}`,
+      mime: blob.type || 'audio/webm',
+      language: language || undefined
+    })
+  );
+  return String(res.text || '').trim();
+}
+
+/** Server-side text-to-speech via OpenAI-compatible /audio/speech. */
+export async function serverTts(text: string, voice?: string): Promise<Blob> {
+  const response = await apiFetch('/audio/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice: voice || undefined })
+  });
+  return response.blob();
+}

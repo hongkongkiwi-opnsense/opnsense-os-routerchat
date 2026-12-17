@@ -27,7 +27,8 @@
     X,
     LockKeyhole,
     Info,
-    Sparkles
+    Sparkles,
+    Volume2
   } from 'lucide-svelte';
 
   let providers = $state<ProviderView[]>([]);
@@ -170,6 +171,37 @@
   let memoryTestResults = $state<MemoryItemLocal[]>([]);
   let memoryTesting = $state(false);
 
+  // Server STT/TTS (OpenAI-compatible providers; browser Web Speech fallback)
+  type AudioSettingsLocal = {
+    stt: { enabled: boolean; base_url: string; model: string; language: string };
+    tts: { enabled: boolean; base_url: string; model: string; voice: string; format: string; speed: number };
+  };
+  let audioConfig = $state<AudioSettingsLocal>({
+    stt: { enabled: false, base_url: 'https://api.openai.com/v1', model: 'whisper-1', language: '' },
+    tts: { enabled: false, base_url: 'https://api.openai.com/v1', model: 'tts-1', voice: 'alloy', format: 'mp3', speed: 1 }
+  });
+  let audioHasSttToken = $state(false);
+  let audioHasTtsToken = $state(false);
+  let audioSttToken = $state('');
+  let audioTtsToken = $state('');
+  let audioBusy = $state(false);
+  let audioError = $state('');
+  let audioSaved = $state('');
+  let audioTestText = $state('RouterChat speech test ready.');
+  let audioTestBusy = $state(false);
+  let audioTestStatus = $state('');
+  let sttPresetKey = $state('');
+  let ttsPresetKey = $state('');
+  const sttPresets = [
+    { key: 'openai', label: 'OpenAI Whisper', base_url: 'https://api.openai.com/v1', model: 'whisper-1' },
+    { key: 'groq', label: 'Groq Whisper', base_url: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3' },
+    { key: 'local', label: 'Local whisper.cpp / OpenAI-compatible', base_url: 'http://127.0.0.1:8080/v1', model: 'whisper-1' }
+  ];
+  const ttsPresets = [
+    { key: 'openai', label: 'OpenAI TTS', base_url: 'https://api.openai.com/v1', model: 'tts-1', voice: 'alloy' },
+    { key: 'local', label: 'Local OpenAI-compatible (Kokoro etc.)', base_url: 'http://127.0.0.1:8880/v1', model: 'kokoro', voice: 'af_heart' }
+  ];
+
   $effect(() => {
     app.init();
     if (app.token) void loadAll();
@@ -247,6 +279,7 @@
         void loadMcpServers();
         void loadSkills();
         void loadMemory();
+        void loadAudioConfig();
       }
     } catch (e) {
       error = errorMessage(e);
@@ -669,6 +702,118 @@
       memoryItems = memoryItems.filter((m) => m.id !== id);
     } catch (e) {
       memoryError = errorMessage(e);
+    }
+  }
+
+  async function loadAudioConfig() {
+    if (!app.hasScope('configure')) return;
+    try {
+      const res = await api<{
+        config: { stt?: Partial<AudioSettingsLocal['stt']>; tts?: Partial<AudioSettingsLocal['tts']> };
+        has_stt_token: boolean;
+        has_tts_token: boolean;
+      }>('/audio/config');
+      const s = res.config?.stt || {};
+      const t = res.config?.tts || {};
+      audioConfig = {
+        stt: {
+          enabled: Boolean(s.enabled),
+          base_url: String(s.base_url ?? 'https://api.openai.com/v1'),
+          model: String(s.model ?? 'whisper-1'),
+          language: String(s.language ?? '')
+        },
+        tts: {
+          enabled: Boolean(t.enabled),
+          base_url: String(t.base_url ?? 'https://api.openai.com/v1'),
+          model: String(t.model ?? 'tts-1'),
+          voice: String(t.voice ?? 'alloy'),
+          format: String(t.format ?? 'mp3'),
+          speed: Number(t.speed ?? 1) || 1
+        }
+      };
+      audioHasSttToken = Boolean(res.has_stt_token);
+      audioHasTtsToken = Boolean(res.has_tts_token);
+    } catch (e) {
+      audioError = errorMessage(e);
+    }
+  }
+
+  function applySttPreset() {
+    const p = sttPresets.find((x) => x.key === sttPresetKey);
+    if (!p) return;
+    audioConfig.stt.base_url = p.base_url;
+    audioConfig.stt.model = p.model;
+  }
+
+  function applyTtsPreset() {
+    const p = ttsPresets.find((x) => x.key === ttsPresetKey);
+    if (!p) return;
+    audioConfig.tts.base_url = p.base_url;
+    audioConfig.tts.model = p.model;
+    audioConfig.tts.voice = p.voice;
+  }
+
+  async function saveAudioConfig() {
+    audioError = '';
+    audioSaved = '';
+    audioBusy = true;
+    try {
+      const res = await api<{ config: AudioSettingsLocal; has_stt_token: boolean; has_tts_token: boolean }>(
+        '/audio/config',
+        putBody({
+          stt: {
+            enabled: audioConfig.stt.enabled,
+            base_url: audioConfig.stt.base_url.trim(),
+            model: audioConfig.stt.model.trim(),
+            language: audioConfig.stt.language.trim() || null
+          },
+          tts: {
+            enabled: audioConfig.tts.enabled,
+            base_url: audioConfig.tts.base_url.trim(),
+            model: audioConfig.tts.model.trim(),
+            voice: audioConfig.tts.voice.trim(),
+            format: audioConfig.tts.format,
+            speed: Number(audioConfig.tts.speed) || 1
+          },
+          stt_token: audioSttToken.trim() || undefined,
+          tts_token: audioTtsToken.trim() || undefined
+        })
+      );
+      audioHasSttToken = Boolean(res.has_stt_token);
+      audioHasTtsToken = Boolean(res.has_tts_token);
+      audioSttToken = '';
+      audioTtsToken = '';
+      audioSaved = 'Saved. Server audio providers are now available to chat, dictation and Live mode.';
+      app.toast('Audio provider settings saved.', 'success');
+    } catch (e) {
+      audioError = errorMessage(e);
+    } finally {
+      audioBusy = false;
+    }
+  }
+
+  async function testServerTts() {
+    audioError = '';
+    audioTestStatus = '';
+    if (!audioTestText.trim()) {
+      audioError = 'Enter text to synthesize.';
+      return;
+    }
+    audioTestBusy = true;
+    audioTestStatus = 'Synthesizing…';
+    try {
+      const blob = await (await import('$lib/audio')).serverTts(audioTestText.trim());
+      audioTestStatus = `Received ${blob.size} bytes (${blob.type || 'audio'})`;
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      audio.onerror = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (e) {
+      audioTestStatus = '';
+      audioError = errorMessage(e);
+    } finally {
+      audioTestBusy = false;
     }
   }
 
@@ -1780,6 +1925,136 @@
         </div>
       </section>
 
+      <!-- Server audio providers -->
+      <section class="card card-pad">
+        <div class="section-title">
+          <h2><BrainCircuit size={17} style="display:inline; vertical-align:-3px" /> Server STT &amp; TTS</h2>
+          <span class="badge">OpenAI-compatible</span>
+        </div>
+        <p class="muted small" style="margin-top: -4px">
+          Optional server-side speech providers used by chat dictation, read-aloud and Live voice mode
+          (<code>/audio/transcriptions</code> and <code>/audio/speech</code>). Works with OpenAI, Groq
+          Whisper, local whisper.cpp and OpenAI-compatible TTS gateways. Tokens are encrypted and never
+          returned; browser Web Speech remains a fallback when a provider is not configured.
+        </p>
+        {#if audioError}
+          <div class="banner banner-error" style="margin-top: 10px">{audioError}</div>
+        {/if}
+        {#if audioSaved}
+          <div class="banner banner-success" style="margin-top: 10px">{audioSaved}</div>
+        {/if}
+
+        <div class="card card-pad" style="margin-top: 12px; background: var(--bg-elevated)">
+          <div class="section-title" style="margin-bottom: 8px">
+            <h3>Speech-to-text</h3>
+            <span class="badge" class:badge-success={audioConfig.stt.enabled} class:badge={!audioConfig.stt.enabled}>
+              {audioConfig.stt.enabled ? 'enabled' : 'disabled'}
+            </span>
+          </div>
+          <div class="form-grid">
+            <label class="row" style="gap: 9px; cursor: pointer">
+              <input type="checkbox" bind:checked={audioConfig.stt.enabled} />
+              <div><strong>Enable server STT</strong><div class="faint small">Transcribe recordings through the configured endpoint.</div></div>
+            </label>
+            <div class="field">
+              <label for="stt-preset">Preset</label>
+              <select id="stt-preset" bind:value={sttPresetKey} onchange={applySttPreset}>
+                <option value="">Choose a preset…</option>
+                {#each sttPresets as p (p.key)}<option value={p.key}>{p.label}</option>{/each}
+              </select>
+            </div>
+            <div class="field">
+              <label for="stt-url">Base URL</label>
+              <input id="stt-url" type="url" bind:value={audioConfig.stt.base_url} placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="field">
+              <label for="stt-model">Model</label>
+              <input id="stt-model" type="text" bind:value={audioConfig.stt.model} placeholder="whisper-1" />
+            </div>
+            <div class="field">
+              <label for="stt-lang">Language (optional)</label>
+              <input id="stt-lang" type="text" bind:value={audioConfig.stt.language} placeholder="en" />
+            </div>
+            <div class="field">
+              <label for="stt-token">
+                API token (optional for local) {#if audioHasSttToken}<span class="badge badge-success"><LockKeyhole size={10} /> stored</span>{/if}
+              </label>
+              <input id="stt-token" type="password" bind:value={audioSttToken} placeholder="write-only, encrypted at rest" autocomplete="new-password" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card card-pad" style="margin-top: 12px; background: var(--bg-elevated)">
+          <div class="section-title" style="margin-bottom: 8px">
+            <h3>Text-to-speech</h3>
+            <span class="badge" class:badge-success={audioConfig.tts.enabled} class:badge={!audioConfig.tts.enabled}>
+              {audioConfig.tts.enabled ? 'enabled' : 'disabled'}
+            </span>
+          </div>
+          <div class="form-grid">
+            <label class="row" style="gap: 9px; cursor: pointer">
+              <input type="checkbox" bind:checked={audioConfig.tts.enabled} />
+              <div><strong>Enable server TTS</strong><div class="faint small">Speak replies and Live mode responses via the configured endpoint.</div></div>
+            </label>
+            <div class="field">
+              <label for="tts-preset">Preset</label>
+              <select id="tts-preset" bind:value={ttsPresetKey} onchange={applyTtsPreset}>
+                <option value="">Choose a preset…</option>
+                {#each ttsPresets as p (p.key)}<option value={p.key}>{p.label}</option>{/each}
+              </select>
+            </div>
+            <div class="field">
+              <label for="tts-url">Base URL</label>
+              <input id="tts-url" type="url" bind:value={audioConfig.tts.base_url} placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="field">
+              <label for="tts-model">Model</label>
+              <input id="tts-model" type="text" bind:value={audioConfig.tts.model} placeholder="tts-1" />
+            </div>
+            <div class="field">
+              <label for="tts-voice">Voice</label>
+              <input id="tts-voice" type="text" bind:value={audioConfig.tts.voice} placeholder="alloy" />
+            </div>
+            <div class="field">
+              <label for="tts-format">Format</label>
+              <select id="tts-format" bind:value={audioConfig.tts.format}>
+                <option value="mp3">mp3</option>
+                <option value="wav">wav</option>
+                <option value="opus">opus</option>
+                <option value="aac">aac</option>
+                <option value="flac">flac</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="tts-speed">Speed ({Number(audioConfig.tts.speed).toFixed(2)}×)</label>
+              <input id="tts-speed" type="number" min="0.25" max="4" step="0.05" bind:value={audioConfig.tts.speed} />
+            </div>
+            <div class="field">
+              <label for="tts-token">
+                API token (optional for local) {#if audioHasTtsToken}<span class="badge badge-success"><LockKeyhole size={10} /> stored</span>{/if}
+              </label>
+              <input id="tts-token" type="password" bind:value={audioTtsToken} placeholder="write-only, encrypted at rest" autocomplete="new-password" />
+            </div>
+          </div>
+        </div>
+
+        <div class="row wrap" style="margin-top: 12px">
+          <button class="btn btn-primary" onclick={saveAudioConfig} disabled={audioBusy || !app.hasScope('configure')}>
+            {#if audioBusy}<span class="spinner"></span>{:else}<Save size={14} />{/if} Save audio providers
+          </button>
+        </div>
+        <div class="input-row" style="margin-top: 12px; align-items: flex-end">
+          <div class="field" style="flex: 1 1 260px">
+            <label for="audio-test-text">Test TTS playback</label>
+            <input id="audio-test-text" type="text" bind:value={audioTestText} placeholder="RouterChat speech test ready." />
+          </div>
+          <button class="btn" onclick={testServerTts} disabled={audioTestBusy || !audioHasTtsToken && audioConfig.tts.base_url.startsWith('https://api.openai')}>
+            {#if audioTestBusy}<span class="spinner"></span>{:else}<Volume2 size={14} />{/if} Test playback
+          </button>
+          {#if audioTestStatus}<span class="badge badge-accent">{audioTestStatus}</span>{/if}
+        </div>
+      </section>
+
       <!-- Voice -->
       <section class="card card-pad">
         <div class="section-title">
@@ -1788,8 +2063,8 @@
         </div>
         <p class="muted small" style="margin-top: -4px">
           Browser Web Speech is used for zero-backend dictation and read-aloud (availability depends on
-          the browser). Server-side STT/TTS provider proxying is on the roadmap.
-        </p>
+          the browser). Configure server STT/TTS above to use provider-backed transcription/speech in
+          dictation, read-aloud and Live voice mode.</p>
         <div class="form-grid" style="margin-top: 10px">
           <label class="row" style="gap: 9px; cursor: pointer">
             <input type="checkbox" checked={app.voice.ttsEnabled} onchange={(e) => app.setVoice({ ttsEnabled: (e.currentTarget as HTMLInputElement).checked })} />

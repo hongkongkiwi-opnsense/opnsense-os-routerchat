@@ -19,6 +19,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::agent::spawn_turn;
+use crate::audio::UpdateAudioConfig;
 use crate::error::{AppError, AppResult};
 use crate::http::{require_scope, AppState};
 use crate::mcp::{CreateMcpServerInput, McpApi};
@@ -125,6 +126,9 @@ fn api_routes() -> Router<AppState> {
         .route("/memory", get(get_memory_config).put(put_memory_config))
         .route("/memory/items/{id}", delete(delete_memory_item))
         .route("/memory/test", post(test_memory))
+        .route("/audio/config", get(get_audio_config).put(put_audio_config))
+        .route("/audio/stt", post(transcribe_audio))
+        .route("/audio/tts", post(synthesize_audio))
         .route("/jev/test", post(test_jev))
         .route("/settings", get(list_settings))
         .route("/settings/{key}", put(put_setting))
@@ -959,6 +963,117 @@ async fn test_memory(
         .await
         .map_err(AppError::Upstream)?;
     Ok(Json(json!({"memories": memories})))
+}
+
+async fn get_audio_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let config = state.audio.load_settings().await?;
+    Ok(Json(json!({
+        "config": config,
+        "has_stt_token": state.audio.has_token("stt").await,
+        "has_tts_token": state.audio.has_token("tts").await
+    })))
+}
+
+async fn put_audio_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<UpdateAudioConfig>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let config = state.audio.update_config(input).await?;
+    let has_stt_token = state.audio.has_token("stt").await;
+    let has_tts_token = state.audio.has_token("tts").await;
+    let _ = state
+        .store
+        .insert_audit(
+            &claims.sub,
+            "audio.config_updated",
+            None,
+            None,
+            None,
+            Some(&format!(
+                "stt={} tts={}",
+                config.stt.enabled, config.tts.enabled
+            )),
+            &json!({"has_stt_token": has_stt_token, "has_tts_token": has_tts_token}),
+        )
+        .await;
+    Ok(Json(json!({
+        "config": config,
+        "has_stt_token": has_stt_token,
+        "has_tts_token": has_tts_token
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SttBody {
+    data_base64: String,
+    filename: Option<String>,
+    mime: Option<String>,
+    language: Option<String>,
+}
+
+async fn transcribe_audio(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SttBody>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let audio = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        body.data_base64.trim(),
+    )
+    .map_err(|_| AppError::bad_request("audio data is not valid base64"))?;
+    if audio.is_empty() {
+        return Err(AppError::bad_request("audio recording is empty"));
+    }
+    if audio.len() > state.config.limits.max_attachment_bytes {
+        return Err(AppError::bad_request(format!(
+            "audio recording is too large (max {} bytes)",
+            state.config.limits.max_attachment_bytes
+        )));
+    }
+    let filename = body.filename.as_deref().unwrap_or("recording.webm");
+    let mime = body.mime.as_deref().unwrap_or("audio/webm");
+    let text = state
+        .audio
+        .transcribe(&audio, filename, mime, body.language.as_deref())
+        .await
+        .map_err(AppError::Upstream)?;
+    Ok(Json(json!({"text": text})))
+}
+
+#[derive(Debug, Deserialize)]
+struct TtsBody {
+    text: String,
+    voice: Option<String>,
+}
+
+async fn synthesize_audio(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TtsBody>,
+) -> AppResult<Response> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let (bytes, mime) = state
+        .audio
+        .synthesize(&body.text, body.voice.as_deref())
+        .await
+        .map_err(AppError::Upstream)?;
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    let h = response.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&mime) {
+        h.insert(CONTENT_TYPE, v);
+    }
+    h.insert(CONTENT_DISPOSITION, HeaderValue::from_static("inline; filename=\"speech\""));
+    h.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    h.insert(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
+    Ok(response)
 }
 
 async fn get_oauth_connectors(

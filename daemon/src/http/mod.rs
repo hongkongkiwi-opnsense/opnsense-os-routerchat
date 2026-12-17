@@ -3,6 +3,7 @@ pub mod handlers;
 use std::sync::Arc;
 
 use crate::agent::AgentService;
+use crate::audio::AudioService;
 use crate::config::Config;
 use crate::error::AppResult;
 use crate::events::EventHub;
@@ -30,6 +31,7 @@ pub struct AppState {
     pub catalog: CatalogService,
     pub mcp: Arc<McpService>,
     pub memory: Arc<MemoryService>,
+    pub audio: Arc<AudioService>,
     pub agent: Arc<AgentService>,
 }
 
@@ -58,6 +60,11 @@ impl AppState {
             config.network.clone(),
         ));
         let memory_api: Arc<dyn MemoryApi> = memory.clone();
+        let audio = Arc::new(AudioService::new(
+            store.clone(),
+            secrets.clone(),
+            config.network.clone(),
+        ));
         let plans = PlanEngine::new(
             store.clone(),
             api.clone(),
@@ -93,6 +100,7 @@ impl AppState {
             catalog,
             mcp,
             memory,
+            audio,
             agent: Arc::new(agent),
         })
     }

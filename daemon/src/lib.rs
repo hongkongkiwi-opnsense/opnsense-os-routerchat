@@ -6,6 +6,7 @@
 
 pub mod agent;
 pub mod attachments;
+pub mod audio;
 pub mod config;
 pub mod error;
 pub mod events;
