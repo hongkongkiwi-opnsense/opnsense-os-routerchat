@@ -12,6 +12,16 @@ pub struct Conversation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct MemoryRow {
+    pub id: String,
+    pub content: String,
+    pub tags: String,
+    pub source: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct AttachmentMeta {
     pub id: String,
     pub conversation_id: String,

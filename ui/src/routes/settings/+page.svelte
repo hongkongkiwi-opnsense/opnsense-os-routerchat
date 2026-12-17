@@ -147,6 +147,29 @@
   let mcpError = $state('');
   let mcpTest = $state<Record<string, string>>({});
 
+  // Skills / playbooks
+  type SkillViewLocal = { name: string; description: string; body: string; builtin: boolean; enabled?: boolean };
+  let skills = $state<SkillViewLocal[]>([]);
+  let skillName = $state('');
+  let skillDesc = $state('');
+  let skillBody = $state('');
+  let skillBusy = $state(false);
+  let skillError = $state('');
+
+  // Memory provider (local SQLite default; optional Mem0/Zep)
+  type MemoryConfigLocal = { provider: string; user_id: string; base_url: string | null; auto_recall: boolean; top_k: number };
+  type MemoryItemLocal = { id: string; content: string; tags?: string; source?: string; score?: number };
+  let memoryConfig = $state<MemoryConfigLocal>({ provider: 'local', user_id: 'routerchat', base_url: '', auto_recall: true, top_k: 5 });
+  let memoryHasToken = $state(false);
+  let memoryToken = $state('');
+  let memoryItems = $state<Array<{ id: string; content: string; tags: string; source: string; created_at: string; updated_at: string }>>([]);
+  let memoryBusy = $state(false);
+  let memoryError = $state('');
+  let memorySaved = $state('');
+  let memoryTestQuery = $state('');
+  let memoryTestResults = $state<MemoryItemLocal[]>([]);
+  let memoryTesting = $state(false);
+
   $effect(() => {
     app.init();
     if (app.token) void loadAll();
@@ -222,6 +245,8 @@
       if (app.hasScope('configure')) {
         void loadStorageStats();
         void loadMcpServers();
+        void loadSkills();
+        void loadMemory();
       }
     } catch (e) {
       error = errorMessage(e);
@@ -525,6 +550,125 @@
       mcpTest = { ...mcpTest, [server.id]: `Error: ${errorMessage(e)}` };
     } finally {
       mcpBusyId = '';
+    }
+  }
+
+  async function loadSkills() {
+    if (!app.hasScope('configure')) return;
+    try {
+      const res = await api<{ skills: SkillViewLocal[] }>('/skills');
+      skills = res.skills || [];
+    } catch (e) {
+      skillError = errorMessage(e);
+    }
+  }
+
+  async function addSkill() {
+    skillError = '';
+    if (!skillName.trim() || !skillDesc.trim() || !skillBody.trim()) {
+      skillError = 'Name, description and body are required.';
+      return;
+    }
+    skillBusy = true;
+    try {
+      const res = await api<{ skill: SkillViewLocal }>('/skills', jsonBody({
+        name: skillName.trim(),
+        description: skillDesc.trim(),
+        body: skillBody.trim()
+      }));
+      skillName = '';
+      skillDesc = '';
+      skillBody = '';
+      app.toast(`Skill "${res.skill.name}" saved.`, 'success');
+      await loadSkills();
+    } catch (e) {
+      skillError = errorMessage(e);
+    } finally {
+      skillBusy = false;
+    }
+  }
+
+  async function removeSkill(name: string) {
+    if (!window.confirm(`Delete custom skill "${name}"?`)) return;
+    skillError = '';
+    try {
+      await api(`/skills/${encodeURIComponent(name)}`, deleteReq());
+      await loadSkills();
+    } catch (e) {
+      skillError = errorMessage(e);
+    }
+  }
+
+  async function loadMemory() {
+    if (!app.hasScope('configure')) return;
+    try {
+      const res = await api<{ config: MemoryConfigLocal; has_token: boolean; items: Array<{ id: string; content: string; tags: string; source: string; created_at: string; updated_at: string }> }>('/memory');
+      memoryConfig = {
+        provider: res.config?.provider || 'local',
+        user_id: res.config?.user_id || 'routerchat',
+        base_url: res.config?.base_url || '',
+        auto_recall: res.config?.auto_recall !== false,
+        top_k: Number(res.config?.top_k ?? 5) || 5
+      };
+      memoryHasToken = Boolean(res.has_token);
+      memoryItems = res.items || [];
+    } catch (e) {
+      memoryError = errorMessage(e);
+    }
+  }
+
+  async function saveMemory() {
+    memoryError = '';
+    memorySaved = '';
+    memoryBusy = true;
+    try {
+      const res = await api<{ config: MemoryConfigLocal; has_token: boolean }>('/memory', putBody({
+        provider: memoryConfig.provider,
+        user_id: memoryConfig.user_id.trim() || 'routerchat',
+        base_url: (memoryConfig.base_url || '').trim() || null,
+        auto_recall: memoryConfig.auto_recall,
+        top_k: Number(memoryConfig.top_k) || 5,
+        token: memoryToken.trim() || undefined
+      }));
+      memoryHasToken = Boolean(res.has_token);
+      memoryToken = '';
+      memorySaved = memoryConfig.provider === 'local'
+        ? 'Saved. Local SQLite memory is active (no external calls).'
+        : `Saved. ${memoryConfig.provider} is configured; failures fall back to local memory.`;
+      app.toast('Memory settings saved.', 'success');
+      await loadMemory();
+    } catch (e) {
+      memoryError = errorMessage(e);
+    } finally {
+      memoryBusy = false;
+    }
+  }
+
+  async function testMemory() {
+    memoryError = '';
+    memoryTestResults = [];
+    if (!memoryTestQuery.trim()) {
+      memoryError = 'Enter a search query to test memory.';
+      return;
+    }
+    memoryTesting = true;
+    try {
+      const res = await api<{ memories: MemoryItemLocal[] }>('/memory/test', jsonBody({ query: memoryTestQuery.trim() }));
+      memoryTestResults = res.memories || [];
+    } catch (e) {
+      memoryError = errorMessage(e);
+    } finally {
+      memoryTesting = false;
+    }
+  }
+
+  async function deleteMemoryItem(id: string) {
+    memoryError = '';
+    try {
+      await api(`/memory/items/${encodeURIComponent(id)}`, deleteReq());
+      memoryItems = memoryItems.filter((m) => m.id !== id);
+    } catch (e) {
+      memoryError = errorMessage(e);
     }
   }
 
@@ -1339,6 +1483,168 @@
         {:else if !catalogLoading && catalogModels.length === 0 && catalogSummary}
           <p class="faint small" style="margin-top: 10px">No models match that filter.</p>
         {/if}
+      </section>
+
+      <!-- Skills / playbooks -->
+      <section class="card card-pad">
+        <div class="section-title">
+          <h2><BookOpen size={17} style="display:inline; vertical-align:-3px" /> Skills &amp; playbooks</h2>
+          <span class="badge">{skills.length} available</span>
+        </div>
+        <p class="muted small" style="margin-top: -4px">
+          Built-in and custom instruction packs. The model sees each skill's name/description and calls
+          <code>skill.load</code> on demand for the full playbook. Custom skills are stored in daemon
+          settings (never include keys or secrets).
+        </p>
+        {#if skillError}
+          <div class="banner banner-error" style="margin-top: 10px">{skillError}</div>
+        {/if}
+        <div class="stack-sm" style="margin-top: 10px">
+          {#each skills as skill (skill.name)}
+            <details class="card" style="padding: 9px 11px; background: var(--bg-elevated)">
+              <summary style="cursor: pointer; display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+                <strong>{skill.name}</strong>
+                {#if skill.builtin}
+                  <span class="badge">built-in</span>
+                {:else}
+                  <span class="badge badge-accent">custom</span>
+                {/if}
+                <span class="faint small" style="flex: 1 1 200px">{skill.description}</span>
+              </summary>
+              <div class="small" style="white-space: pre-wrap; margin-top: 8px">{skill.body}</div>
+              {#if !skill.builtin}
+                <button class="btn btn-sm btn-danger" style="margin-top: 8px" onclick={() => removeSkill(skill.name)}>
+                  <Trash2 size={12} /> Delete custom skill
+                </button>
+              {/if}
+            </details>
+          {/each}
+          {#if skills.length === 0}
+            <p class="faint small">No skills loaded.</p>
+          {/if}
+        </div>
+        <div class="form-grid" style="margin-top: 14px">
+          <div class="field">
+            <label for="skill-name">Custom skill name</label>
+            <input id="skill-name" type="text" bind:value={skillName} placeholder="house-rules" />
+            <span class="help">Lowercase letters, digits, hyphen/underscore; built-in names reserved.</span>
+          </div>
+          <div class="field">
+            <label for="skill-desc">Short description</label>
+            <input id="skill-desc" type="text" bind:value={skillDesc} maxlength="240" placeholder="Site-specific VLAN naming rules" />
+          </div>
+          <div class="field" style="grid-column: 1 / -1">
+            <label for="skill-body">Playbook body (Markdown / steps)</label>
+            <textarea id="skill-body" rows="4" maxlength="8000" bind:value={skillBody}></textarea>
+          </div>
+        </div>
+        <div class="row wrap" style="margin-top: 10px">
+          <button class="btn btn-primary" onclick={addSkill} disabled={skillBusy || !app.hasScope('configure')}>
+            {#if skillBusy}<span class="spinner"></span>{:else}<Plus size={14} />{/if} Save custom skill
+          </button>
+          <span class="faint small">Call <code>skill.load</code> in chat to test a playbook.</span>
+        </div>
+      </section>
+
+      <!-- Memory providers -->
+      <section class="card card-pad">
+        <div class="section-title">
+          <h2><Brain size={17} style="display:inline; vertical-align:-3px" /> Memory</h2>
+          <span class="badge badge-accent">{memoryConfig.provider}</span>
+        </div>
+        <p class="muted small" style="margin-top: -4px">
+          Durable operator facts/preferences. Default is local encrypted-at-rest SQLite (no external calls).
+          Optional Mem0 (v3 REST API) and Zep (v4 graph API) adapters use encrypted tokens; remote errors
+          fall back to local memory. The model can use <code>memory.search</code>/<code>memory.save</code>, and
+          top memories are auto-recalled into the prompt when enabled.
+        </p>
+        <div class="form-grid" style="margin-top: 10px">
+          <div class="field">
+            <label for="mem-provider">Provider</label>
+            <select id="mem-provider" bind:value={memoryConfig.provider}>
+              <option value="local">Local SQLite (default)</option>
+              <option value="mem0">Mem0 Cloud / OSS REST</option>
+              <option value="zep">Zep Cloud (v4 graph)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="mem-user">{memoryConfig.provider === 'zep' ? 'Graph UUID (user_id)' : 'User ID'}</label>
+            <input id="mem-user" type="text" bind:value={memoryConfig.user_id} placeholder={memoryConfig.provider === 'zep' ? 'graph UUID' : 'routerchat'} />
+          </div>
+          <div class="field">
+            <label for="mem-base">Base URL (optional)</label>
+            <input id="mem-base" type="url" bind:value={memoryConfig.base_url} placeholder={memoryConfig.provider === 'mem0' ? 'https://api.mem0.ai' : memoryConfig.provider === 'zep' ? 'https://api.getzep.com' : 'not used for local'} />
+          </div>
+          <div class="field">
+            <label for="mem-token">
+              {memoryConfig.provider === 'mem0' ? 'Mem0 API key (Token)' : memoryConfig.provider === 'zep' ? 'Zep API key (Api-Key)' : 'API token (unused for local)'}
+              {#if memoryHasToken}<span class="badge badge-success" style="margin-left: 6px"><LockKeyhole size={10} /> stored</span>{/if}
+            </label>
+            <input id="mem-token" type="password" bind:value={memoryToken} placeholder="write-only, encrypted at rest" autocomplete="new-password" disabled={memoryConfig.provider === 'local'} />
+          </div>
+          <div class="field">
+            <label for="mem-topk">Auto-recall results (top K)</label>
+            <input id="mem-topk" type="number" min="1" max="20" bind:value={memoryConfig.top_k} />
+          </div>
+          <label class="row" style="gap: 9px; cursor: pointer; align-self: end">
+            <input type="checkbox" bind:checked={memoryConfig.auto_recall} />
+            <div>
+              <strong>Auto-recall memory</strong>
+              <div class="faint small">Inject relevant memories into each turn's system context.</div>
+            </div>
+          </label>
+        </div>
+        {#if memoryError}
+          <div class="banner banner-error" style="margin-top: 10px">{memoryError}</div>
+        {/if}
+        {#if memorySaved}
+          <div class="banner banner-success" style="margin-top: 10px">{memorySaved}</div>
+        {/if}
+        <div class="row wrap" style="margin-top: 12px">
+          <button class="btn btn-primary" onclick={saveMemory} disabled={memoryBusy || !app.hasScope('configure')}>
+            {#if memoryBusy}<span class="spinner"></span>{:else}<Save size={14} />{/if} Save memory settings
+          </button>
+          <input type="text" style="flex: 1 1 180px; min-width: 140px" bind:value={memoryTestQuery} placeholder="Test query, e.g. guest vlan" aria-label="Memory test query" />
+          <button class="btn" onclick={testMemory} disabled={memoryTesting || !app.hasScope('configure')}>
+            {#if memoryTesting}<span class="spinner"></span>{:else}<Sparkles size={14} />{/if} Test search
+          </button>
+        </div>
+        {#if memoryTestResults.length > 0}
+          <div class="stack-sm" style="margin-top: 10px">
+            {#each memoryTestResults as hit, i (hit.id || i)}
+              <div class="card" style="padding: 8px 10px; background: var(--bg-elevated)">
+                <div class="small">{hit.content}</div>
+                <div class="faint small">
+                  {hit.source || 'memory'}{#if hit.tags} · {hit.tags}{/if}{#if typeof hit.score === 'number'} · score {hit.score.toFixed(2)}{/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {:else if memoryTestQuery && !memoryTesting && memorySaved}
+          <p class="faint small" style="margin-top: 8px">No matching memories.</p>
+        {/if}
+        <div class="stack-sm" style="margin-top: 14px">
+          <div class="row-between">
+            <strong class="small">Local memory ({memoryItems.length})</strong>
+            <button class="btn btn-sm btn-ghost" onclick={loadMemory} disabled={!app.hasScope('configure')}>
+              <RefreshCw size={12} /> Refresh
+            </button>
+          </div>
+          {#each memoryItems.slice(0, 20) as item (item.id)}
+            <div class="card" style="padding: 8px 10px; background: var(--bg-elevated); display: flex; gap: 8px; align-items: flex-start">
+              <div class="grow small">
+                <div style="white-space: pre-wrap">{item.content}</div>
+                <div class="faint small">{item.source}{#if item.tags} · {item.tags}{/if}</div>
+              </div>
+              <button class="icon-btn" aria-label="Delete memory" onclick={() => deleteMemoryItem(item.id)} disabled={!app.hasScope('configure')}>
+                <Trash2 size={13} />
+              </button>
+            </div>
+          {/each}
+          {#if memoryItems.length === 0}
+            <p class="faint small">No local memories yet. Ask the assistant to remember a router preference or fact.</p>
+          {/if}
+        </div>
       </section>
 
       <!-- MCP servers -->

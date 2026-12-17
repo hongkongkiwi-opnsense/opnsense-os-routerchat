@@ -11,11 +11,13 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod mcp;
+pub mod memory;
 pub mod opnsense;
 pub mod plan;
 pub mod providers;
 pub mod retention;
 pub mod security;
+pub mod skills;
 pub mod store;
 pub mod tools;
 

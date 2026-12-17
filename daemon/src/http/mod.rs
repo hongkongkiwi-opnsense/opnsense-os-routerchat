@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::error::AppResult;
 use crate::events::EventHub;
 use crate::mcp::{McpApi, McpService};
+use crate::memory::{MemoryApi, MemoryService};
 use crate::opnsense::OpnsenseApi;
 use crate::plan::PlanEngine;
 use crate::providers::catalog::CatalogService;
@@ -28,6 +29,7 @@ pub struct AppState {
     pub providers: ProviderService,
     pub catalog: CatalogService,
     pub mcp: Arc<McpService>,
+    pub memory: Arc<MemoryService>,
     pub agent: Arc<AgentService>,
 }
 
@@ -50,6 +52,12 @@ impl AppState {
             config.network.clone(),
         ));
         let mcp_api: Arc<dyn McpApi> = mcp.clone();
+        let memory = Arc::new(MemoryService::new(
+            store.clone(),
+            secrets.clone(),
+            config.network.clone(),
+        ));
+        let memory_api: Arc<dyn MemoryApi> = memory.clone();
         let plans = PlanEngine::new(
             store.clone(),
             api.clone(),
@@ -70,6 +78,7 @@ impl AppState {
             secrets.clone(),
             config.network.clone(),
             Some(mcp_api),
+            Some(memory_api),
         );
         Ok(Self {
             config: Arc::new(config),
@@ -83,6 +92,7 @@ impl AppState {
             providers,
             catalog,
             mcp,
+            memory,
             agent: Arc::new(agent),
         })
     }

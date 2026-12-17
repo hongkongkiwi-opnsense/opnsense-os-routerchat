@@ -22,7 +22,9 @@ use crate::agent::spawn_turn;
 use crate::error::{AppError, AppResult};
 use crate::http::{require_scope, AppState};
 use crate::mcp::{CreateMcpServerInput, McpApi};
+use crate::memory::UpdateMemoryConfig;
 use crate::plan::PlanView;
+use crate::skills::CustomSkillInput;
 use crate::providers::catalog::{provider_templates, CatalogModel};
 use crate::providers::oauth::available_connectors;
 use crate::providers::CreateProviderInput;
@@ -118,6 +120,11 @@ fn api_routes() -> Router<AppState> {
         .route("/mcp/servers/{id}", delete(delete_mcp_server))
         .route("/mcp/servers/{id}/enable", post(set_mcp_enabled))
         .route("/mcp/servers/{id}/test", post(test_mcp_server))
+        .route("/skills", get(list_skills).post(save_skill))
+        .route("/skills/{name}", delete(delete_skill))
+        .route("/memory", get(get_memory_config).put(put_memory_config))
+        .route("/memory/items/{id}", delete(delete_memory_item))
+        .route("/memory/test", post(test_memory))
         .route("/jev/test", post(test_jev))
         .route("/settings", get(list_settings))
         .route("/settings/{key}", put(put_setting))
@@ -838,6 +845,120 @@ async fn test_mcp_server(
         .await
         .map_err(AppError::Upstream)?;
     Ok(Json(json!({"result": result})))
+}
+
+// ------------------------------------------------------------ skills & memory
+
+async fn list_skills(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let skills = crate::skills::list(&state.store).await?;
+    Ok(Json(json!({"skills": skills})))
+}
+
+async fn save_skill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CustomSkillInput>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let skill = crate::skills::save(&state.store, input).await?;
+    let _ = state
+        .store
+        .insert_audit(&claims.sub, "skill.saved", None, None, None, Some(&skill.name), &json!({}))
+        .await;
+    Ok(Json(json!({"skill": skill})))
+}
+
+async fn delete_skill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    crate::skills::delete(&state.store, &name).await?;
+    let _ = state
+        .store
+        .insert_audit(&claims.sub, "skill.deleted", None, None, None, Some(&name), &json!({}))
+        .await;
+    Ok(Json(json!({"deleted": true})))
+}
+
+async fn get_memory_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let settings = state.memory.load_settings().await?;
+    let has_token = state.memory.has_token(&settings.provider).await;
+    let items = state.memory.list_local(50).await?;
+    Ok(Json(json!({
+        "config": settings,
+        "has_token": has_token,
+        "items": items
+    })))
+}
+
+async fn put_memory_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<UpdateMemoryConfig>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let settings = state.memory.update_config(input).await?;
+    let has_token = state.memory.has_token(&settings.provider).await;
+    let _ = state
+        .store
+        .insert_audit(
+            &claims.sub,
+            "memory.config_updated",
+            None,
+            None,
+            None,
+            Some(&settings.provider),
+            &json!({"has_token": has_token, "auto_recall": settings.auto_recall}),
+        )
+        .await;
+    Ok(Json(json!({"config": settings, "has_token": has_token})))
+}
+
+async fn delete_memory_item(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    state.memory.delete_local(&id).await?;
+    let _ = state
+        .store
+        .insert_audit(&claims.sub, "memory.deleted", None, None, None, Some(&id), &json!({}))
+        .await;
+    Ok(Json(json!({"deleted": true})))
+}
+
+#[derive(Debug, Deserialize)]
+struct MemoryTestBody {
+    query: String,
+}
+
+async fn test_memory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MemoryTestBody>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let query = body.query.trim();
+    if query.is_empty() || query.chars().count() > 1000 {
+        return Err(AppError::bad_request("query is required (max 1000 chars)"));
+    }
+    let memories = state
+        .memory
+        .search_impl(query, 5)
+        .await
+        .map_err(AppError::Upstream)?;
+    Ok(Json(json!({"memories": memories})))
 }
 
 async fn get_oauth_connectors(

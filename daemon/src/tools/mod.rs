@@ -572,6 +572,52 @@ impl ToolRegistry {
             RiskTier::PlanWrite,
         ));
 
+        tools.push(read(
+            "skill.load",
+            "Load skill/playbook",
+            "Load the full instructions for a skill listed in the system prompt (built-in or operator custom playbook).",
+            json!({
+                "type": "object",
+                "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 64}},
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            "skills",
+        ));
+        tools.push(read(
+            "memory.search",
+            "Search memory",
+            "Search operator memories (configured memory provider, local SQLite by default) for relevant durable facts/preferences.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 1000},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+            "memory",
+        ));
+        tools.push(ToolSpec {
+            name: "memory.save".into(),
+            title: "Save memory".into(),
+            description: "Save a durable, secret-free operator fact or preference to memory (local SQLite by default, or the configured Mem0/Zep provider). Available in Ask and Configure."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "minLength": 1, "maxLength": 4000},
+                    "tags": {"type": "string", "maxLength": 200}
+                },
+                "required": ["content"],
+                "additionalProperties": false
+            }),
+            kind: ToolKind::Meta,
+            risk: RiskTier::Read,
+            pack: "memory".into(),
+            available_in_ask: true,
+        });
         tools.push(ToolSpec {
             name: "artifact.create".into(),
             title: "Create visual artifact".into(),

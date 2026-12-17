@@ -239,6 +239,104 @@ impl Store {
         .map_err(Into::into)
     }
 
+    // ------------------------------------------------------------------ memory
+
+    pub async fn insert_memory(
+        &self,
+        content: &str,
+        tags: &str,
+        source: &str,
+    ) -> AppResult<MemoryRow> {
+        let id = Uuid::new_v4().to_string();
+        let ts = now();
+        sqlx::query(
+            "INSERT INTO memories (id, content, tags, source, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(content)
+        .bind(tags)
+        .bind(source)
+        .bind(&ts)
+        .bind(&ts)
+        .execute(&self.pool)
+        .await?;
+        Ok(MemoryRow {
+            id,
+            content: content.to_string(),
+            tags: tags.to_string(),
+            source: source.to_string(),
+            created_at: ts.clone(),
+            updated_at: ts,
+        })
+    }
+
+    pub async fn list_memories(&self, limit: i64) -> AppResult<Vec<MemoryRow>> {
+        sqlx::query_as::<_, MemoryRow>(
+            "SELECT id, content, tags, source, created_at, updated_at
+             FROM memories ORDER BY updated_at DESC LIMIT ?",
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn search_memories(&self, query: &str, limit: i64) -> AppResult<Vec<MemoryRow>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return self.list_memories(limit).await;
+        }
+        // Tokenize so natural-language queries ("set up guest wifi") recall
+        // memories containing individual terms instead of requiring the exact
+        // whole phrase.
+        let tokens: Vec<String> = q
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .map(str::trim)
+            .filter(|t| t.len() >= 2)
+            .take(8)
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        let tokens = if tokens.is_empty() { vec![q.to_ascii_lowercase()] } else { tokens };
+        let mut clauses = Vec::with_capacity(tokens.len());
+        let mut binds = Vec::with_capacity(tokens.len() * 2);
+        for token in tokens {
+            let escaped = token
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            clauses.push("(content LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')");
+            binds.push(pattern.clone());
+            binds.push(pattern);
+        }
+        let sql = format!(
+            "SELECT id, content, tags, source, created_at, updated_at
+             FROM memories WHERE {} ORDER BY updated_at DESC LIMIT ?",
+            clauses.join(" OR ")
+        );
+        let mut query = sqlx::query_as::<_, MemoryRow>(&sql);
+        for bind in binds {
+            query = query.bind(bind);
+        }
+        query
+            .bind(limit.clamp(1, 50))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn delete_memory(&self, id: &str) -> AppResult<()> {
+        let res = sqlx::query("DELETE FROM memories WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(AppError::NotFound);
+        }
+        Ok(())
+    }
+
     // --------------------------------------------------------------- attachments
 
     pub async fn insert_attachment(
