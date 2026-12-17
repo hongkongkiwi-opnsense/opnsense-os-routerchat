@@ -1,0 +1,45 @@
+name: Docs CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth=1 origin "refs/pull/${{ github.event.number }}/head"
+          else
+            git fetch --depth=1 origin "${{ github.sha }}"
+          fi
+          git checkout --detach FETCH_HEAD
+      - name: Validate planning README and license
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          readme = pathlib.Path("README.md")
+          license_file = pathlib.Path("LICENSE")
+          assert readme.exists() and readme.stat().st_size > 200, "README.md missing or empty"
+          assert license_file.exists() and "BSD 2-Clause" in license_file.read_text(), "LICENSE.md is not BSD-2-Clause"
+          text = readme.read_text()
+          lowered = text.lower()
+          for bad in ("hongkongkiwi-home", "hongkongkiwi/opnsense", "/users/"):
+              assert bad not in lowered, f"forbidden reference in README.md: {bad}"
+          for required in ("## Status", "## Planned Scope", "## Related OPNsense Plugins", "## License"):
+              assert required in text, f"missing README section: {required}"
+          print("README/LICENSE checks passed")
+          PY
