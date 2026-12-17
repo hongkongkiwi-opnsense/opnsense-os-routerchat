@@ -159,12 +159,12 @@ pub fn build_history(
         .iter()
         .filter(|m| m.role == "user" || m.role == "assistant")
         .collect();
-    if !settings.compact_history || relevant.len() <= settings.keep_messages {
-        // Even in the non-compacting case, still enforce the byte budget
-        // defensively if a caller sets keep_messages very high; but preserve
-        // all when under budget.
+    if !settings.compact_history {
+        return (map_history(&relevant), 0);
+    }
+    if relevant.len() <= settings.keep_messages {
         let total: usize = relevant.iter().map(|m| m.content.chars().count()).sum();
-        if !settings.compact_history || total <= settings.history_budget_chars {
+        if total <= settings.history_budget_chars {
             return (map_history(&relevant), 0);
         }
     }
@@ -278,6 +278,24 @@ mod tests {
         assert_eq!(trimmed, 1);
         assert_eq!(msgs.last().unwrap().text, "latest");
         assert_eq!(msgs.len(), 2);
+    }
+
+    #[test]
+    fn disabled_history_compaction_never_trims() {
+        let rows = vec![
+            msg("user", &"a".repeat(5000)),
+            msg("assistant", &"b".repeat(5000)),
+            msg("user", "latest"),
+        ];
+        let settings = TokenSaverSettings {
+            compact_history: false,
+            keep_messages: 4,
+            history_budget_chars: 8_000,
+            ..Default::default()
+        };
+        let (msgs, trimmed) = build_history(&rows, &settings);
+        assert_eq!(trimmed, 0);
+        assert_eq!(msgs.len(), 3);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import { base } from '$app/paths';
   import { app } from '$lib/state.svelte';
   import { stopSpeaking } from '$lib/audio';
   import {
@@ -13,7 +14,11 @@
   } from 'lucide-svelte';
 
   let { onmenu }: { onmenu: () => void } = $props();
-  let pathname = $derived(page.url.pathname);
+  let pathname = $derived(
+    base && base !== '/' && page.url.pathname.startsWith(base)
+      ? page.url.pathname.slice(base.length) || '/'
+      : page.url.pathname
+  );
 
   let title = $derived(
     pathname.startsWith('/settings')

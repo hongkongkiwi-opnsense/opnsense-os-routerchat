@@ -2,7 +2,8 @@ pub mod knowledge;
 pub mod soul;
 pub mod token_saver;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,21 @@ pub struct AgentService {
     limits: LimitsConfig,
     secrets: SecretBox,
     network: crate::config::NetworkConfig,
+    active_turns: Arc<Mutex<HashSet<String>>>,
+}
+
+/// RAII guard preventing concurrent turns in one conversation.
+pub struct ActiveTurnGuard {
+    active: Arc<Mutex<HashSet<String>>>,
+    conversation_id: String,
+}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.active.lock() {
+            active.remove(&self.conversation_id);
+        }
+    }
 }
 
 impl AgentService {
@@ -68,7 +84,21 @@ impl AgentService {
             limits,
             secrets,
             network,
+            active_turns: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// Claim the single-turn slot for a conversation. Returns `None` when a
+    /// turn is already running; the guard releases the slot on drop.
+    pub fn claim_turn(&self, conversation_id: &str) -> Option<ActiveTurnGuard> {
+        let mut active = self.active_turns.lock().ok()?;
+        if !active.insert(conversation_id.to_string()) {
+            return None;
+        }
+        Some(ActiveTurnGuard {
+            active: self.active_turns.clone(),
+            conversation_id: conversation_id.to_string(),
+        })
     }
 
     pub fn events(&self) -> &Arc<EventHub> {
@@ -239,7 +269,8 @@ impl AgentService {
                         ));
                     }
                     Err(err) => {
-                        let result = json!({"ok": false, "error": err});
+                        let safe_error = redact_text(&err);
+                        let result = json!({"ok": false, "error": safe_error});
                         self.events.publish(
                             conversation_id,
                             ServerEvent::ToolCompleted {
@@ -499,6 +530,7 @@ impl AgentService {
                         Ok(capped)
                     }
                     Err(e) => {
+                        let safe_error = redact_text(&e);
                         let _ = self.store.finish_tool_call(&call_db, "error", None).await;
                         let _ = self
                             .store
@@ -508,11 +540,11 @@ impl AgentService {
                                 Some(&call.name),
                                 None,
                                 Some(&crate::plan::hash::args_hash(&args)),
-                                Some(&redact_text(&e)),
+                                Some(&safe_error),
                                 &serde_json::json!({"turn_id": turn_id}),
                             )
                             .await;
-                        Err(e)
+                        Err(safe_error)
                     }
                 }?;
                 Ok(("ok".into(), json!({"ok": true, "tool": spec.name, "result": result})))
@@ -997,10 +1029,12 @@ pub fn spawn_turn(
     conversation_id: String,
     user_text: String,
     actor: String,
+    turn_guard: ActiveTurnGuard,
 ) {
     let events = agent.events().clone();
     let turn_id = Uuid::new_v4().to_string();
     tokio::spawn(async move {
+        let _turn_guard = turn_guard;
         let started = Utc::now();
         match agent
             .run_turn(&conversation_id, &user_text, &actor)
@@ -1276,6 +1310,16 @@ mod tests {
         assert_eq!(plan.title, "Allow guest subnet to the internet");
         assert!(outcome.content.contains("nothing has been applied yet") || outcome.content.contains("Nothing has been applied yet"));
         assert!(outcome.content.contains("proposed firewall rule"));
+    }
+
+    #[tokio::test]
+    async fn conversation_turn_claim_is_exclusive_and_releases() {
+        let h = harness(MockLlm::new(vec![])).await;
+        let first = h.agent.claim_turn(&h.conv_id).expect("first claim");
+        assert!(h.agent.claim_turn(&h.conv_id).is_none());
+        assert!(h.agent.claim_turn("other-conversation").is_some());
+        drop(first);
+        assert!(h.agent.claim_turn(&h.conv_id).is_some());
     }
 
     #[tokio::test]

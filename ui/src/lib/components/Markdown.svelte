@@ -16,6 +16,18 @@
     | { kind: 'mermaid'; code: string }
     | { kind: 'code'; code: string; lang: string };
 
+  let sanitizeHookInstalled = false;
+  function ensureSanitizeHook() {
+    if (sanitizeHookInstalled || typeof window === 'undefined') return;
+    DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+      if (node.tagName === 'A') {
+        node.setAttribute('target', '_blank');
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
+    });
+    sanitizeHookInstalled = true;
+  }
+
   function buildSegments(markdown: string): Segment[] {
     if (!markdown) return [];
     const tokens = marked.lexer(markdown) as any[];
@@ -25,10 +37,12 @@
       if (!buffer.length) return;
       try {
         const html = marked.parser(buffer as any, { gfm: true, breaks: true }) as unknown as string;
+        ensureSanitizeHook();
         segments.push({
           kind: 'html',
           html: DOMPurify.sanitize(html, {
             ADD_ATTR: ['target', 'rel'],
+            FORBID_ATTR: ['style'],
             FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe', 'script']
           })
         });

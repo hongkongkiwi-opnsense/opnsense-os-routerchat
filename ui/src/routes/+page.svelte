@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
+  import { base } from '$app/paths';
   import {
     api,
     jsonBody,
@@ -507,7 +508,7 @@
               No LLM provider is configured yet. Add a provider (API key or local Ollama) in
               Settings before chatting.
               <div style="margin-top: 6px">
-                <a class="btn btn-sm btn-primary" href="/settings">
+                <a class="btn btn-sm btn-primary" href={`${base}/settings`}>
                   <Settings size={13} /> Open provider settings
                 </a>
               </div>
@@ -629,7 +630,7 @@
         <div class="banner banner-warn">
           <AlertTriangle size={15} style="flex-shrink: 0; margin-top: 1px" />
           <div class="grow">
-            No enabled LLM provider. <a href="/settings">Configure one in Settings</a> to start chatting.
+            No enabled LLM provider. <a href={`${base}/settings`}>Configure one in Settings</a> to start chatting.
           </div>
         </div>
       </div>

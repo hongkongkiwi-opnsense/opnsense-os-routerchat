@@ -89,6 +89,10 @@ impl JevClient {
         &self.base_url
     }
 
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
     pub async fn ask_noul(&self, state: &Value, instructions: &str) -> Result<f64, String> {
         let payload = json!({
             "model": self.model,

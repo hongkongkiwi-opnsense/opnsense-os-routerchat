@@ -129,9 +129,55 @@ impl OpnsenseClient {
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text)
-            .map_err(|e| OpnsenseError::InvalidResponse(format!("response was not JSON: {e}")))
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|e| OpnsenseError::InvalidResponse(format!("response was not JSON: {e}")))?;
+        if let Some(detail) = semantic_error(&value) {
+            return Err(OpnsenseError::Request(detail));
+        }
+        Ok(value)
     }
+}
+
+/// OPNsense controllers often return HTTP 200 with `result/status = failed`
+/// and validation details. Treat that as an error so plans stop and display
+/// the real reason instead of marking a failed write as done.
+pub(crate) fn semantic_error(value: &Value) -> Option<String> {
+    let obj = value.as_object()?;
+    for key in ["result", "status"] {
+        if let Some(state) = obj.get(key).and_then(|v| v.as_str()) {
+            if state.eq_ignore_ascii_case("failed") || state.eq_ignore_ascii_case("error") {
+                let detail = obj
+                    .get("validations")
+                    .or_else(|| obj.get("message"))
+                    .or_else(|| obj.get("error"))
+                    .map(|v| {
+                        let s = v.to_string();
+                        s.chars().take(400).collect::<String>()
+                    })
+                    .unwrap_or_default();
+                return Some(if detail.is_empty() {
+                    format!("OPNsense API reported {key}='{state}'")
+                } else {
+                    format!("OPNsense API reported {key}='{state}': {detail}")
+                });
+            }
+        }
+    }
+    None
+}
+
+fn validate_backup_ref(backup_ref: &str) -> Result<(), OpnsenseError> {
+    if backup_ref.is_empty()
+        || backup_ref.len() > 200
+        || !backup_ref
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(OpnsenseError::InvalidResponse(
+            "backup reference contains unsupported characters".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -190,6 +236,7 @@ impl OpnsenseApi for OpnsenseClient {
     }
 
     async fn revert(&self, backup_ref: &str) -> Result<(), OpnsenseError> {
+        validate_backup_ref(backup_ref)?;
         let endpoint = format!("core/backup/revert_backup/{backup_ref}");
         self.post(&endpoint, &serde_json::json!({})).await?;
         Ok(())
@@ -284,5 +331,26 @@ mod tests {
             ..cfg
         };
         assert!(OpnsenseClient::from_config(&cfg_ok).is_ok());
+    }
+
+    #[test]
+    fn semantic_failures_in_http_200_bodies_are_errors() {
+        let failed = json!({"result": "failed", "validations": {"rule": "duplicate"}});
+        let err = semantic_error(&failed).expect("semantic error");
+        assert!(err.contains("result='failed'"));
+        assert!(err.contains("duplicate"));
+        assert!(semantic_error(&json!({"status": "failed"})).is_some());
+        assert!(semantic_error(&json!({"result": "saved"})).is_none());
+        assert!(semantic_error(&json!({"status": "ok", "rows": []})).is_none());
+        assert!(semantic_error(&json!([{"id": "rule"}])).is_none());
+    }
+
+    #[test]
+    fn revert_rejects_unsafe_backup_references() {
+        assert!(validate_backup_ref("config-20260102.xml").is_ok());
+        assert!(validate_backup_ref("../config.xml").is_err());
+        assert!(validate_backup_ref("config/2026").is_err());
+        assert!(validate_backup_ref("").is_err());
+        assert!(validate_backup_ref("config with spaces.xml").is_err());
     }
 }

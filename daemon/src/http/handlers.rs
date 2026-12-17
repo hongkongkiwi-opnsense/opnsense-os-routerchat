@@ -256,8 +256,18 @@ async fn update_conversation(
     Json(body): Json<UpdateConversationBody>,
 ) -> AppResult<Json<Value>> {
     let claims = authenticate(&state, &headers, Some(SCOPE_ASK))?;
-    if body.mode.as_deref() == Some("configure") {
+    let conv = state
+        .store
+        .get_conversation(&id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if conv.mode == "configure" || body.mode.as_deref() == Some("configure") {
         require_scope(&claims, SCOPE_CONFIGURE)?;
+    }
+    if let Some(mode) = body.mode.as_deref() {
+        if mode != "ask" && mode != "configure" {
+            return Err(AppError::bad_request("mode must be ask or configure"));
+        }
     }
     if body.title.is_none() && body.mode.is_none() && body.model.is_none() {
         return Err(AppError::bad_request("nothing to update"));
@@ -274,8 +284,20 @@ async fn delete_conversation(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let _claims = authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
     state.store.delete_conversation(&id).await?;
+    let _ = state
+        .store
+        .insert_audit(
+            &claims.sub,
+            "conversation.deleted",
+            None,
+            None,
+            None,
+            Some(&id),
+            &json!({}),
+        )
+        .await;
     Ok(Json(json!({"deleted": true})))
 }
 
@@ -289,7 +311,20 @@ async fn list_messages(
         return Err(AppError::NotFound);
     }
     let messages = state.store.list_messages(&id).await?;
-    Ok(Json(json!({ "messages": messages })))
+    let views: Vec<Value> = messages
+        .into_iter()
+        .map(|m| {
+            let parts: Value = serde_json::from_str(&m.parts_json).unwrap_or_else(|_| json!([]));
+            json!({
+                "id": m.id,
+                "role": m.role,
+                "content": m.content,
+                "parts": parts,
+                "created_at": m.created_at
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "messages": views })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -327,7 +362,13 @@ async fn send_message(
         .providers
         .resolve_display_model(conv.model.as_deref())
         .await?;
-    spawn_turn(state.agent.clone(), id, content, claims.sub);
+    // One active turn per conversation: parallel HTTP sends would race the
+    // shared history and queue multiple agent loops.
+    let turn_guard = state
+        .agent
+        .claim_turn(&id)
+        .ok_or_else(|| AppError::conflict("a turn is already running in this conversation"))?;
+    spawn_turn(state.agent.clone(), id, content, claims.sub, turn_guard);
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"status": "accepted"})),
@@ -570,7 +611,7 @@ async fn get_catalog(
     Query(query): Query<CatalogQuery>,
 ) -> AppResult<Json<Value>> {
     authenticate(&state, &headers, Some(SCOPE_ASK))?;
-    let limit = query.limit.unwrap_or(200);
+    let limit = query.limit.unwrap_or(200).clamp(1, 1000);
     let models: Vec<CatalogModel> = state
         .catalog
         .list_models(query.provider.as_deref(), query.q.as_deref(), limit)?;
@@ -611,8 +652,16 @@ async fn test_jev(
 ) -> AppResult<Json<Value>> {
     let _claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
     let instructions = body.instructions.trim();
-    if instructions.is_empty() {
-        return Err(AppError::bad_request("instructions is required"));
+    if instructions.is_empty() || instructions.chars().count() > 4000 {
+        return Err(AppError::bad_request("instructions is required (max 4000 characters)"));
+    }
+    if body
+        .state
+        .as_ref()
+        .map(|v| v.to_string().len() > 32_768)
+        .unwrap_or(false)
+    {
+        return Err(AppError::bad_request("state is too large (max 32 KiB)"));
     }
     let providers = state.store.list_providers().await?;
     let row = providers
@@ -637,7 +686,7 @@ async fn test_jev(
     Ok(Json(json!({
         "probability": probability,
         "latency_ms": latency_ms,
-        "model": "jev-latest",
+        "model": client.model(),
         "base_url": client.base_url()
     })))
 }

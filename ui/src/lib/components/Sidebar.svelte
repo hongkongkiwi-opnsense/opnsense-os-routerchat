@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
+  import { base } from '$app/paths';
   import { api, jsonBody, deleteReq, errorMessage } from '$lib/api';
   import { app, formatTime } from '$lib/state.svelte';
   import type { Conversation } from '$lib/types';
@@ -24,6 +25,11 @@
 
   let currentConvId = $derived(page.url.searchParams.get('c') || '');
   let pathname = $derived(page.url.pathname);
+  let relPath = $derived(
+    base && base !== '/' && pathname.startsWith(base)
+      ? pathname.slice(base.length) || '/'
+      : pathname
+  );
 
   async function loadConversations() {
     loading = true;
@@ -154,7 +160,7 @@
           <div class="conv-row">
             <button
               class="conv-item"
-              class:active={currentConvId === conv.id && pathname === '/'}
+              class:active={currentConvId === conv.id && relPath === '/'}
               onclick={() => openConversation(conv.id)}
               title={conv.title}
             >
@@ -164,14 +170,16 @@
                 <span class="conv-mode">cfg</span>
               {/if}
             </button>
-            <button
-              class="conv-delete"
-              aria-label={`Delete ${conv.title}`}
-              title="Delete conversation"
-              onclick={(e) => deleteConversation(conv.id, e)}
-            >
-              <Trash2 size={13} />
-            </button>
+            {#if app.hasScope('configure')}
+              <button
+                class="conv-delete"
+                aria-label={`Delete ${conv.title}`}
+                title="Delete conversation"
+                onclick={(e) => deleteConversation(conv.id, e)}
+              >
+                <Trash2 size={13} />
+              </button>
+            {/if}
           </div>
         {/each}
       {/each}
@@ -181,16 +189,16 @@
       <div class="sidebar-label">Workspace</div>
       <a
         class="nav-item"
-        class:active={pathname.startsWith('/settings')}
-        href="/settings"
+        class:active={relPath.startsWith('/settings')}
+        href={`${base}/settings`}
         onclick={onclose}
       >
         <Settings size={14} /> Settings
       </a>
       <a
         class="nav-item"
-        class:active={pathname.startsWith('/activity')}
-        href="/activity"
+        class:active={relPath.startsWith('/activity')}
+        href={`${base}/activity`}
         onclick={onclose}
       >
         <Activity size={14} /> Activity &amp; audit
@@ -209,7 +217,7 @@
     </div>
     <div class="row-between">
       <a href="/" target="_top" style="color: inherit; text-decoration: none">← Back to OPNsense</a>
-      <span title="RouterChat daemon version">v0.1.0</span>
+      <span title="RouterChat daemon version">v0.2.0</span>
     </div>
   </div>
 </aside>
