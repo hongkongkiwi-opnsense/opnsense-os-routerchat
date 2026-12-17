@@ -1,0 +1,19 @@
+RouterChat plugin runtime files
+================================
+
+- /usr/local/etc/routerchat/config.toml   (rendered by OPNsense, no secrets)
+- /etc/rc.conf.d/routerchat               (rendered by OPNsense, mode 0600;
+                                            holds OPNsense API credentials and
+                                            is read by the root rc.d script,
+                                            which exports them into the daemon
+                                            environment before daemon(8) -u
+                                            drops to the routerchat user)
+- /var/db/routerchat/                     (encrypted SQLite store, keys, state)
+- /usr/local/share/routerchat/web/        (built Svelte SPA assets)
+- /usr/local/opnsense/scripts/OPNsense/RouterChat/routerchatd (binary)
+- /usr/local/opnsense/scripts/OPNsense/RouterChat/routerchat-ctl.py (configd helper)
+- /var/run/routerchat/routerchat-internal.sock (0600, root/configd only)
+- 127.0.0.1:8610 loopback HTTP/SSE (proxied by lighttpd; bearer-token only)
+
+Manual uninstall leaves /var/db/routerchat and the inert OPNsense/RouterChat
+config.xml node unless removed explicitly.

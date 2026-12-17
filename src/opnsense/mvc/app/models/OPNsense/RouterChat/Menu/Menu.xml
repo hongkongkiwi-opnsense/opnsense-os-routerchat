@@ -1,0 +1,5 @@
+<menu>
+    <Services>
+        <RouterChat order="96" VisibleName="RouterChat" url="/ui/routerchat/" cssClass="fa fa-comments-o fa-fw"/>
+    </Services>
+</menu>

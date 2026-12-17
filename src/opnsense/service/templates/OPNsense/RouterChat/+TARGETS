@@ -1,0 +1,2 @@
+routerchat_config.toml:/usr/local/etc/routerchat/config.toml
+routerchat_rc.conf.d:/etc/rc.conf.d/routerchat::0600

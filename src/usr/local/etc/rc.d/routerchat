@@ -1,0 +1,105 @@
+#!/bin/sh
+
+# PROVIDE: routerchat
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+#
+# RouterChat on-router assistant daemon for the os-routerchat plugin.
+#
+# The daemon runs as the unprivileged `routerchat` user via daemon(8) -u.
+# Secrets are rendered by OPNsense into /etc/rc.conf.d/routerchat (0600,
+# root-only) and exported here into the child environment, so the daemon
+# never needs to read a secret-bearing config file. Start it at boot with:
+#
+#   sysrc routerchat_enable=YES
+#
+
+. /etc/rc.subr
+
+name="routerchat"
+desc="RouterChat OPNsense assistant daemon"
+rcvar="routerchat_enable"
+
+load_rc_config $name
+
+: ${routerchat_enable:="NO"}
+: ${routerchat_config:="/usr/local/etc/routerchat/config.toml"}
+: ${routerchat_opnsense_url:=""}
+: ${routerchat_opnsense_api_key:=""}
+: ${routerchat_opnsense_api_secret:=""}
+: ${routerchat_opnsense_ca_cert:=""}
+: ${routerchat_opnsense_allow_http:="0"}
+: ${routerchat_proxy:=""}
+
+pidfile="/var/run/routerchat/routerchat.pid"
+procname="/usr/local/opnsense/scripts/OPNsense/RouterChat/routerchatd"
+daemon_bin="/usr/sbin/daemon"
+
+routerchat_precmd()
+{
+    mkdir -p /var/run/routerchat
+    chown routerchat:routerchat /var/run/routerchat 2>/dev/null || true
+    chmod 0755 /var/run/routerchat
+    mkdir -p /var/db/routerchat
+    chown -R routerchat:routerchat /var/db/routerchat 2>/dev/null || true
+    chmod 0700 /var/db/routerchat
+}
+
+routerchat_start()
+{
+    routerchat_precmd
+    export ROUTERCHAT_OPNSENSE_URL="${routerchat_opnsense_url}"
+    export ROUTERCHAT_OPNSENSE_API_KEY="${routerchat_opnsense_api_key}"
+    export ROUTERCHAT_OPNSENSE_API_SECRET="${routerchat_opnsense_api_secret}"
+    if [ -n "${routerchat_opnsense_ca_cert}" ]; then
+        export ROUTERCHAT_OPNSENSE_CA_CERT="${routerchat_opnsense_ca_cert}"
+    fi
+    export ROUTERCHAT_OPNSENSE_ALLOW_HTTP="${routerchat_opnsense_allow_http}"
+    if [ -n "${routerchat_proxy}" ]; then
+        export ROUTERCHAT_PROXY="${routerchat_proxy}"
+    fi
+    umask 077
+    # -S -T: route stdout/stderr to syslog as "routerchat". -u: drop to the
+    # service user. -r -R 10: respawn on crash with a bounded delay so a
+    # configuration error cannot fork-storm the firewall.
+    ${daemon_bin} -r -R 10 -S -T ${name} -p ${pidfile} -u routerchat \
+        ${procname} serve --config "${routerchat_config}" </dev/null >/dev/null 2>&1
+}
+
+routerchat_stop()
+{
+    local pid cmd victims=""
+    for pid in $(pgrep -f 'routerchatd serve' 2>/dev/null || true); do
+        cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+        case "$cmd" in
+            *routerchatd*)
+                kill "$pid" 2>/dev/null || true
+                victims="$victims $pid" ;;
+        esac
+    done
+    if [ -f "${pidfile}" ]; then
+        pid=$(cat "${pidfile}" 2>/dev/null || true)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            victims="$victims $pid"
+        fi
+    fi
+    if [ -n "$victims" ]; then
+        wait_for_pids $victims
+        for pid in $victims; do
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
+        done
+    fi
+}
+
+routerchat_stop_postcmd()
+{
+    rm -f "${pidfile}" >/dev/null 2>&1 || true
+}
+
+status_cmd="${procname} --version >/dev/null 2>&1 && test -f ${pidfile}"
+
+run_rc_command "$1"

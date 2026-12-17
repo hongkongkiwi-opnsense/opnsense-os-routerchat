@@ -1,0 +1,9 @@
+OPNsense chat operations assistant. A Rust daemon and Svelte chat UI let an
+operator inspect and change interfaces, VLANs, DHCP, DNS, firewall/NAT,
+routing, firmware, VPNs and WiFi controllers from a conversation. Every
+mutation is captured as a reviewed multi-step plan with risk classification,
+configuration snapshots, verification and rollback. Supports multiple LLM
+providers, optional Jev fast decisions, rich diagram/widget artifacts,
+default-on token savers, outbound proxying, optional speech input/output, and
+explicit approval before anything is applied.
+WWW: https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat

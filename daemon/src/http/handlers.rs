@@ -1,0 +1,863 @@
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::time::Duration;
+
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+
+use crate::agent::spawn_turn;
+use crate::error::{AppError, AppResult};
+use crate::http::{require_scope, AppState};
+use crate::plan::PlanView;
+use crate::providers::catalog::{provider_templates, CatalogModel};
+use crate::providers::oauth::available_connectors;
+use crate::providers::CreateProviderInput;
+use crate::security::token::{Claims, SCOPE_ASK, SCOPE_CONFIGURE};
+
+type SseStream = Pin<Box<dyn futures_util::Stream<Item = Result<Event, Infallible>> + Send>>;
+
+fn authenticate(state: &AppState, headers: &HeaderMap, scope: Option<&str>) -> AppResult<Claims> {
+    let header = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::Unauthorized("missing Authorization bearer token".into()))?;
+    let token = header
+        .strip_prefix("Bearer ")
+        .or_else(|| header.strip_prefix("bearer "))
+        .ok_or_else(|| AppError::Unauthorized("Authorization must use Bearer scheme".into()))?
+        .trim();
+    let claims = state
+        .signer
+        .verify(token)
+        .map_err(AppError::Unauthorized)?;
+    if let Some(scope) = scope {
+        require_scope(&claims, scope)?;
+    }
+    Ok(claims)
+}
+
+async fn public_health() -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "service": "routerchat",
+        "version": env!("CARGO_PKG_VERSION")
+    }))
+}
+
+pub fn public_router(state: AppState) -> Router {
+    let web_dir = state.config.server.web_dir.clone();
+    let index_file = web_dir.join("index.html");
+    let static_service = ServeDir::new(&web_dir).fallback(ServeFile::new(index_file));
+    Router::new()
+        .route("/", get(|| async { Redirect::to("/routerchat/") }))
+        .route("/healthz", get(public_health))
+        .nest("/api/v1", api_routes())
+        .nest("/routerchat-api/api/v1", api_routes())
+        .nest_service("/routerchat", static_service)
+        .layer(DefaultBodyLimit::max(
+            state.config.limits.max_attachment_bytes,
+        ))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+pub fn internal_router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(public_health))
+        .route("/mint", post(mint_token))
+        .with_state(state)
+}
+
+fn api_routes() -> Router<AppState> {
+    Router::new()
+        .route("/me", get(me))
+        .route("/conversations", get(list_conversations).post(create_conversation))
+        .route(
+            "/conversations/{id}",
+            get(get_conversation).patch(update_conversation).delete(delete_conversation),
+        )
+        .route("/conversations/{id}/messages", get(list_messages).post(send_message))
+        .route("/conversations/{id}/events", get(conversation_events))
+        .route("/plans/{id}", get(get_plan))
+        .route("/plans/{id}/secrets", post(set_plan_secrets))
+        .route("/plans/{id}/approve", post(approve_plan))
+        .route("/plans/{id}/reject", post(reject_plan))
+        .route("/plans/{id}/keep", post(keep_plan))
+        .route("/plans/{id}/rollback", post(rollback_plan))
+        .route("/system/confirmation", get(confirmation_phrase))
+        .route("/providers", get(list_providers).post(create_provider))
+        .route("/providers/{id}", delete(delete_provider))
+        .route("/providers/{id}/enable", post(set_provider_enabled))
+        .route("/provider-templates", get(get_provider_templates))
+        .route("/catalog", get(get_catalog))
+        .route("/catalog/refresh", post(refresh_catalog))
+        .route("/oauth/connectors", get(get_oauth_connectors))
+        .route("/jev/test", post(test_jev))
+        .route("/settings", get(list_settings))
+        .route("/settings/{key}", put(put_setting))
+        .route("/notes", get(list_notes).post(add_note))
+        .route("/notes/{id}", delete(delete_note))
+        .route("/audit", get(list_audit))
+        .route("/artifacts/{id}", get(get_artifact))
+}
+
+// ------------------------------------------------------------------ auth / meta
+
+async fn me(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    Ok(Json(json!({"user": claims.sub, "scopes": claims.scopes})))
+}
+
+// -------------------------------------------------------------- conversations
+
+#[derive(Debug, Deserialize)]
+struct CreateConversationBody {
+    title: Option<String>,
+    mode: Option<String>,
+    model: Option<String>,
+}
+
+async fn list_conversations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let conversations = state.store.list_conversations().await?;
+    Ok(Json(json!({ "conversations": conversations })))
+}
+
+async fn create_conversation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateConversationBody>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let mode = body.mode.unwrap_or_else(|| "ask".into());
+    if mode != "ask" && mode != "configure" {
+        return Err(AppError::bad_request("mode must be ask or configure"));
+    }
+    if mode == "configure" {
+        require_scope(&claims, SCOPE_CONFIGURE)?;
+    }
+    let title = body
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("New chat");
+    let model = body
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    let conv = state
+        .store
+        .create_conversation(title, &mode, model)
+        .await?;
+    Ok(Json(json!({ "conversation": conv })))
+}
+
+async fn get_conversation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let conv = state
+        .store
+        .get_conversation(&id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let messages = state.store.list_messages(&id).await?;
+    let message_views: Vec<Value> = messages
+        .into_iter()
+        .map(|m| {
+            let parts: Value = serde_json::from_str(&m.parts_json).unwrap_or_else(|_| json!([]));
+            json!({
+                "id": m.id,
+                "role": m.role,
+                "content": m.content,
+                "parts": parts,
+                "created_at": m.created_at
+            })
+        })
+        .collect();
+    let plan_rows = state.store.list_plans_for_conversation(&id).await?;
+    let mut plans: Vec<PlanView> = Vec::new();
+    for row in plan_rows {
+        if let Some(view) = state.plans.get_plan(&row.id).await? {
+            plans.push(view);
+        }
+    }
+    let artifacts = state.store.list_artifacts(&id).await?;
+    let artifact_views: Vec<Value> = artifacts
+        .into_iter()
+        .map(|a| {
+            let spec: Value = serde_json::from_str(&a.spec_json).unwrap_or_else(|_| json!({}));
+            json!({
+                "id": a.id,
+                "message_id": a.message_id,
+                "kind": a.kind,
+                "title": a.title,
+                "spec": spec,
+                "created_at": a.created_at
+            })
+        })
+        .collect();
+    let tool_calls = state.store.list_tool_calls(&id, 500).await?;
+    let tool_views: Vec<Value> = tool_calls
+        .into_iter()
+        .map(|(id, turn, tool_name, kind, args, result, status, risk, created_at)| {
+            let args: Value = serde_json::from_str(&args).unwrap_or_else(|_| json!({}));
+            let result: Option<Value> = result.and_then(|r| serde_json::from_str(&r).ok());
+            json!({
+                "id": id,
+                "turn_id": turn,
+                "tool_name": tool_name,
+                "kind": kind,
+                "args": args,
+                "result": result,
+                "status": status,
+                "risk": risk,
+                "created_at": created_at
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "conversation": conv,
+        "messages": message_views,
+        "plans": plans,
+        "artifacts": artifact_views,
+        "tool_calls": tool_views
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateConversationBody {
+    title: Option<String>,
+    mode: Option<String>,
+    model: Option<String>,
+}
+
+async fn update_conversation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateConversationBody>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    if body.mode.as_deref() == Some("configure") {
+        require_scope(&claims, SCOPE_CONFIGURE)?;
+    }
+    if body.title.is_none() && body.mode.is_none() && body.model.is_none() {
+        return Err(AppError::bad_request("nothing to update"));
+    }
+    let conv = state
+        .store
+        .update_conversation(&id, body.title, body.mode, body.model.map(Some))
+        .await?;
+    Ok(Json(json!({ "conversation": conv })))
+}
+
+async fn delete_conversation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let _claims = authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    state.store.delete_conversation(&id).await?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+async fn list_messages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    if state.store.get_conversation(&id).await?.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let messages = state.store.list_messages(&id).await?;
+    Ok(Json(json!({ "messages": messages })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SendMessageBody {
+    content: String,
+}
+
+async fn send_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<SendMessageBody>,
+) -> AppResult<Response> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let conv = state
+        .store
+        .get_conversation(&id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if conv.mode == "configure" {
+        require_scope(&claims, SCOPE_CONFIGURE)?;
+    }
+    let content = body.content.trim().to_string();
+    if content.is_empty() {
+        return Err(AppError::bad_request("message cannot be empty"));
+    }
+    if content.chars().count() > state.config.limits.max_message_chars {
+        return Err(AppError::bad_request(format!(
+            "message is too long (limit {} characters)",
+            state.config.limits.max_message_chars
+        )));
+    }
+    // Fail fast with an actionable error if no provider/model is configured.
+    state
+        .providers
+        .resolve_display_model(conv.model.as_deref())
+        .await?;
+    spawn_turn(state.agent.clone(), id, content, claims.sub);
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"status": "accepted"})),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsQuery {
+    after: Option<u64>,
+}
+
+async fn conversation_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<EventsQuery>,
+) -> AppResult<Sse<SseStream>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    if state.store.get_conversation(&id).await?.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .or(query.after);
+    let sub = state.events.subscribe(&id, last_event_id);
+    let stream: SseStream = Box::pin(async_stream::stream! {
+        for env in sub.replay {
+            yield Ok(envelope_event(env));
+        }
+        let mut rx = sub.receiver;
+        let mut last_seq = sub.last_seq;
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+        heartbeat.tick().await;
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    match msg {
+                        Ok(env) => {
+                            if env.seq > last_seq {
+                                last_seq = env.seq;
+                                yield Ok(envelope_event(env));
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    yield Ok(Event::default().comment("heartbeat"));
+                }
+            }
+        }
+    });
+    Ok(Sse::new(stream))
+}
+
+fn envelope_event(env: crate::events::EventEnvelope) -> Event {
+    Event::default()
+        .id(env.seq.to_string())
+        .data(serde_json::to_string(&env).unwrap_or_default())
+}
+
+// ---------------------------------------------------------------------- plans
+
+async fn get_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let plan = state.plans.get_plan(&id).await?.ok_or(AppError::NotFound)?;
+    Ok(Json(serde_json::to_value(plan)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct PlanSecretsBody {
+    secrets: HashMap<String, String>,
+}
+
+async fn set_plan_secrets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<PlanSecretsBody>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let missing = state.plans.set_plan_secrets(&id, body.secrets).await?;
+    let _ = state
+        .store
+        .insert_audit(&claims.sub, "plan.secrets_set", None, Some(&id), None, Some("stored"), &json!({}))
+        .await;
+    Ok(Json(json!({"missing": missing})))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ApproveBody {
+    typed_confirmation: Option<String>,
+}
+
+async fn approve_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<ApproveBody>>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let typed = body.and_then(|b| b.0.typed_confirmation);
+    let plan = state
+        .plans
+        .approve_and_execute(&id, &claims.sub, typed.as_deref())
+        .await?;
+    Ok(Json(serde_json::to_value(plan)?))
+}
+
+async fn reject_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let plan = state.plans.reject_plan(&id, &claims.sub).await?;
+    Ok(Json(serde_json::to_value(plan)?))
+}
+
+async fn keep_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let plan = state.plans.keep_plan(&id, &claims.sub).await?;
+    Ok(Json(serde_json::to_value(plan)?))
+}
+
+async fn rollback_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let plan = state.plans.rollback_plan(&id, &claims.sub).await?;
+    Ok(Json(serde_json::to_value(plan)?))
+}
+
+async fn confirmation_phrase(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    Ok(Json(json!({
+        "phrase": state.plans.expected_confirmation().await,
+        "auto_revert_secs": state.config.limits.auto_revert_secs
+    })))
+}
+
+// ------------------------------------------------------------------ providers
+
+async fn list_providers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let providers = state.providers.list_providers().await?;
+    Ok(Json(json!({ "providers": providers })))
+}
+
+async fn create_provider(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateProviderInput>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let provider = state.providers.create_provider(input).await?;
+    let _ = state
+        .store
+        .insert_audit(
+            &claims.sub,
+            "provider.created",
+            None,
+            None,
+            None,
+            Some(&provider.name),
+            &json!({"provider_id": provider.id, "transport": provider.transport, "adapter": provider.adapter}),
+        )
+        .await;
+    Ok(Json(json!({ "provider": provider })))
+}
+
+async fn delete_provider(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    state.providers.delete_provider(&id).await?;
+    let _ = state
+        .store
+        .insert_audit(&claims.sub, "provider.deleted", None, None, None, Some(&id), &json!({}))
+        .await;
+    Ok(Json(json!({"deleted": true})))
+}
+
+#[derive(Debug, Deserialize)]
+struct EnableBody {
+    enabled: bool,
+}
+
+async fn set_provider_enabled(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<EnableBody>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let provider = state.providers.set_enabled(&id, body.enabled).await?;
+    Ok(Json(json!({ "provider": provider })))
+}
+
+async fn get_provider_templates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    Ok(Json(json!({ "templates": provider_templates() })))
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogQuery {
+    provider: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn get_catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CatalogQuery>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let limit = query.limit.unwrap_or(200);
+    let models: Vec<CatalogModel> = state
+        .catalog
+        .list_models(query.provider.as_deref(), query.q.as_deref(), limit)?;
+    Ok(Json(json!({
+        "models": models,
+        "summary": state.catalog.summary(),
+        "templates": provider_templates()
+    })))
+}
+
+async fn refresh_catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let summary = state.catalog.refresh().await?;
+    Ok(Json(serde_json::to_value(summary)?))
+}
+
+async fn get_oauth_connectors(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    Ok(Json(json!({ "connectors": available_connectors() })))
+}
+
+#[derive(Debug, Deserialize)]
+struct JevTestBody {
+    state: Option<Value>,
+    instructions: String,
+}
+
+async fn test_jev(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JevTestBody>,
+) -> AppResult<Json<Value>> {
+    let _claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let instructions = body.instructions.trim();
+    if instructions.is_empty() {
+        return Err(AppError::bad_request("instructions is required"));
+    }
+    let providers = state.store.list_providers().await?;
+    let row = providers
+        .into_iter()
+        .find(|p| p.enabled != 0 && p.transport == "jev")
+        .ok_or_else(|| AppError::bad_request("add and enable a Jev provider in Settings first"))?;
+    let client = crate::providers::jev::JevClient::from_provider(
+        &row,
+        &state.secrets,
+        &state.config.network,
+    )
+    .map_err(AppError::bad_request)?;
+    let eval_state = body
+        .state
+        .unwrap_or_else(|| json!({ "text": instructions }));
+    let started = std::time::Instant::now();
+    let probability = client
+        .ask_noul(&eval_state, instructions)
+        .await
+        .map_err(AppError::Upstream)?;
+    let latency_ms = started.elapsed().as_millis();
+    Ok(Json(json!({
+        "probability": probability,
+        "latency_ms": latency_ms,
+        "model": "jev-latest",
+        "base_url": client.base_url()
+    })))
+}
+
+// --------------------------------------------------------------- settings/notes
+
+async fn list_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let settings = state.store.list_settings().await?;
+    let settings_json: Vec<Value> = settings
+        .into_iter()
+        .map(|(k, v)| json!({"key": k, "value": v}))
+        .collect();
+    let notes = state.store.list_notes().await?;
+    Ok(Json(json!({
+        "settings": settings_json,
+        "notes": notes,
+        "version": env!("CARGO_PKG_VERSION")
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SettingBody {
+    value: Value,
+}
+
+async fn put_setting(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<SettingBody>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    if key.is_empty()
+        || key.len() > 64
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(AppError::bad_request("invalid setting key"));
+    }
+    let encoded = body.value.to_string();
+    if encoded.len() > 65_536 {
+        return Err(AppError::bad_request("setting value is too large"));
+    }
+    state.store.set_setting(&key, &body.value).await?;
+    let _ = state
+        .store
+        .insert_audit(&claims.sub, "setting.updated", None, None, None, Some(&key), &json!({}))
+        .await;
+    Ok(Json(json!({"key": key, "value": body.value})))
+}
+
+async fn list_notes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let notes = state.store.list_notes().await?;
+    Ok(Json(json!({ "notes": notes })))
+}
+
+#[derive(Debug, Deserialize)]
+struct NoteBody {
+    content: String,
+}
+
+async fn add_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<NoteBody>,
+) -> AppResult<Json<Value>> {
+    let claims = authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let content = body.content.trim();
+    if content.is_empty() {
+        return Err(AppError::bad_request("note content cannot be empty"));
+    }
+    if content.chars().count() > 2000 {
+        return Err(AppError::bad_request("note is too long (max 2000 characters)"));
+    }
+    let note = state.store.add_note(content).await?;
+    let _ = state
+        .store
+        .insert_audit(&claims.sub, "note.added", None, None, None, Some("note"), &json!({"note_id": note.id}))
+        .await;
+    Ok(Json(json!({ "note": note })))
+}
+
+async fn delete_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    state.store.delete_note(&id).await?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+// ------------------------------------------------------------------ audit/artifacts
+
+#[derive(Debug, Deserialize)]
+struct AuditQuery {
+    limit: Option<i64>,
+}
+
+async fn list_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<AuditQuery>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_CONFIGURE))?;
+    let rows = state.store.list_audit(query.limit.unwrap_or(200)).await?;
+    let views: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let metadata: Value =
+                serde_json::from_str(&row.metadata_json).unwrap_or_else(|_| json!({}));
+            json!({
+                "id": row.id,
+                "ts": row.ts,
+                "actor": row.actor,
+                "action": row.action,
+                "tool_name": row.tool_name,
+                "plan_id": row.plan_id,
+                "args_hash": row.args_hash,
+                "result_summary": row.result_summary,
+                "metadata": metadata
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "audit": views })))
+}
+
+async fn get_artifact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    authenticate(&state, &headers, Some(SCOPE_ASK))?;
+    let artifact = state
+        .store
+        .get_artifact(&id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let spec: Value = serde_json::from_str(&artifact.spec_json).unwrap_or_else(|_| json!({}));
+    Ok(Json(json!({
+        "id": artifact.id,
+        "conversation_id": artifact.conversation_id,
+        "message_id": artifact.message_id,
+        "kind": artifact.kind,
+        "title": artifact.title,
+        "spec": spec,
+        "created_at": artifact.created_at
+    })))
+}
+
+// --------------------------------------------------------------------- internal
+
+#[derive(Debug, Deserialize)]
+struct MintRequest {
+    #[serde(alias = "user")]
+    sub: Option<String>,
+    #[serde(alias = "user_name")]
+    username: Option<String>,
+    scopes: Option<Vec<String>>,
+    ttl_secs: Option<u64>,
+}
+
+async fn mint_token(
+    State(state): State<AppState>,
+    Json(body): Json<MintRequest>,
+) -> AppResult<Json<Value>> {
+    let user = body.sub.or(body.username).unwrap_or_default();
+    let user = user.trim();
+    if user.is_empty() || user.len() > 128 {
+        return Err(AppError::bad_request("user is required (1-128 chars)"));
+    }
+    let scopes: Vec<String> = body
+        .scopes
+        .unwrap_or_else(|| vec![SCOPE_ASK.to_string()])
+        .into_iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if scopes.is_empty() {
+        return Err(AppError::bad_request("at least one scope is required"));
+    }
+    for scope in &scopes {
+        if scope != SCOPE_ASK && scope != SCOPE_CONFIGURE {
+            return Err(AppError::bad_request(format!("unknown scope '{scope}'")));
+        }
+    }
+    let ttl = body
+        .ttl_secs
+        .unwrap_or(state.signer.ttl_secs())
+        .clamp(60, 86_400);
+    let token = state
+        .signer
+        .mint_with_ttl(user, scopes.clone(), ttl)
+        .map_err(AppError::internal)?;
+    Ok(Json(json!({
+        "token": token,
+        "user": user,
+        "scopes": scopes,
+        "ttl_secs": ttl
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn public_health_is_stable_shape() {
+        let Json(value) = public_health().await;
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["service"], "routerchat");
+        assert!(value["version"].is_string());
+    }
+}

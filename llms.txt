@@ -1,0 +1,33 @@
+# OPNsense RouterChat (`os-routerchat`)
+> On-router ChatOps assistant for OPNsense: chat UI + Rust daemon + safe plan engine for reviewed, reversible firewall/interface changes, with rich diagram/widget artifacts, default-on token savers and outbound proxy support.
+
+## Quick Facts
+- **Repository:** https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat
+- **Version:** 0.2.0
+- **Package / Plugin:** `os-routerchat` (`PLUGIN_NAME=routerchat`)
+- **OPNsense Menu:** `Services → RouterChat` (`/ui/routerchat/`)
+- **PHP namespace:** `OPNsense\RouterChat`; model mount `//OPNsense/RouterChat`
+- **ACL privileges:** `page-services-routerchat` (ask/read), `page-services-routerchat-configure` (configure/settings)
+- **configd service:** `routerchat <mint_token|ctl_status|reload_service>`
+- **Daemon:** `/usr/local/opnsense/scripts/OPNsense/RouterChat/routerchatd` (user `routerchat`, loopback 127.0.0.1:8610)
+- **Config / secrets / proxy:** `/usr/local/etc/routerchat/config.toml` (no secrets), `/etc/rc.conf.d/routerchat` (0600 root, exported as `ROUTERCHAT_OPNSENSE_*` + `ROUTERCHAT_PROXY`), `/var/db/routerchat/` (encrypted SQLite/keys, 0700), `/usr/local/share/routerchat/web/` (SPA), `/var/run/routerchat/routerchat-internal.sock` (0600 root/configd mint socket)
+- **LLM providers:** `genai` 0.7 adapters behind API-key/local provider config; API keys encrypted; models.dev catalog cached; Jev `/v1/systemone` optional advisory client resolved per turn; OAuth/IAM connectors scaffolded only; global outbound proxy (env/config + per-provider override), loopback bypassed
+- **Safety:** Ask read-only vs Configure plan-only writes; approval hash; pre-write snapshot; sequential execution; rollback; high-risk typed hostname confirmation + auto-revert (`awaiting_confirmation` → keep/rollback, lock-serialized); secret placeholders encrypted vault purged after execution/snapshot failure; redaction (WireGuard privkey/psk, quoted values, Basic/Bearer, errors); audit log; scoped HMAC tokens; no shell/arbitrary API tool
+- **Token savers (default on):** caveman response style `off|lite|full|ultra` (default `lite`), compact tool results (8000 chars with artifact recovery), RTK-style null-elision JSON compaction, bounded history (120k chars / 24 messages); Settings + `/caveman`, `/help` commands
+- **OPNsense knowledge:** static source-verified brief/playbooks in system prompt; `system.inventory` compact installed-plugin/firmware/status summary; diagnostics/dns/dhcp/routing/vpn/nat read packs
+- **Implemented tools (v0.2.0):**
+  - Read: `system.status`, `system.inventory`, `firmware.info`, `firmware.status`, `services.list`, `interfaces.overview`, `interfaces.vlans.list`, `interfaces.assignment.list`, `firewall.rules.list`, `firewall.rule.get`, `firewall.aliases.list`, `firewall.port_forwards.list`, `firewall.source_nat.list`, `diagnostics.dns_reverse_lookup`, `diagnostics.arp_list`, `diagnostics.ndp_list`, `diagnostics.route_table`, `diagnostics.firewall_log`, `diagnostics.system_health_reports`, `diagnostics.system_health`, `dns.host_overrides.list`, `dhcp.kea_leases4.list`, `dhcp.kea_leases6.list`, `dhcp.isc_leases4.list`, `dhcp.kea_subnets4.list`, `dhcp.kea_reservations4.list`, `routing.static_routes.list`, `routing.gateway_status`, `wireguard.servers.list`, `wireguard.clients.list`
+  - Write plans: `firewall.rule.create/toggle/delete`, `firewall.filter.apply`, `firewall.alias.create`, `interfaces.vlan.create`, `dns.host_override.create`, `routing.static_route.create`, `firewall.port_forward.create`, `dhcp.kea_reservation4.create`
+  - Meta: `plan.finalize`, `artifact.create` (mermaid/topology/chart/metrics/table/diff/markdown; available in Ask)
+- **Harness:** own typed Rust tool registry + plan engine (no embedded fx/shell); borrowed context-compaction/skills/artifact patterns
+- **UI:** SvelteKit 2 / Svelte 5 static SPA (`ui/`, base `/routerchat`): chat, streaming SSE, plan cards, tool cards, artifact drawer + strip for Mermaid/topology/ECharts/metrics cards/table/diff/markdown/JSON, auto-open visual artifacts, settings (providers/catalog/Jev/outbound proxy/token savers/notes/voice), activity, browser dictation + TTS
+- **Packaging:** `scripts/build-freebsd.sh` (native/cross), `scripts/build-ui.sh`, `scripts/build-pkg.sh` + `scripts/make_pkg.py` (cross-platform pkgng .pkg + .sha256)
+- **Roadmap:** streaming provider transport, interface assignment/DHCP subnet/WLAN/firmware/WireGuard/OpenVPN/IPsec write packs, UniFi/Omada WiFi controllers, OAuth/IAM connectors, server STT/TTS, image attachments/vision, live derived topology/metrics tools, dynamic skills/MCP behind approval, crash-surviving auto-revert watchdog, live VM validation
+
+## Build / Deploy
+- `sh scripts/build-ui.sh` — build SPA into `ui/build`
+- `sh scripts/build-freebsd.sh` — build `routerchatd` (native on FreeBSD; cross-compiles with cached sysroot elsewhere)
+- `sh scripts/build-pkg.sh` — stage + scripts/make_pkg.py → `dist/os-routerchat-<ver>.pkg` (+ `.sha256`), works on macOS/Linux/FreeBSD
+- `sh scripts/deploy.sh root@<opnsense-ip>` — sync plugin + binary + SPA, reload
+- `./scripts/dev-check.sh` — PHP lint, shell/XML/JSON, 73 Rust tests, UI check+build, Python suites (packaging/templates/ctl/pkg builder)
+- Install via `opnsense-packages` signed repo once a `v*` release exists.

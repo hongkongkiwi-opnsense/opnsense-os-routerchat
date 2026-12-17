@@ -1,0 +1,18 @@
+<acl>
+    <page-services-routerchat>
+        <name>RouterChat</name>
+        <description>Use the RouterChat chat interface (read-only / ask scope)</description>
+        <patterns>
+            <pattern>ui/routerchat/*</pattern>
+            <pattern>api/routerchat/session/*</pattern>
+        </patterns>
+    </page-services-routerchat>
+    <page-services-routerchat-configure>
+        <name>RouterChat - configure</name>
+        <description>Approve RouterChat change plans and edit RouterChat service settings</description>
+        <patterns>
+            <pattern>api/routerchat/settings/*</pattern>
+            <pattern>api/routerchat/service/*</pattern>
+        </patterns>
+    </page-services-routerchat-configure>
+</acl>
