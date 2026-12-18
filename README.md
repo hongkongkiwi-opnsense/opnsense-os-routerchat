@@ -7,7 +7,7 @@
 <p>
   <a href="https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat/actions/workflows/ci.yml"><img src="https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--2--Clause-blue.svg" alt="License: BSD-2-Clause" /></a>
-  <img src="https://img.shields.io/badge/status-v0.2.2-blue.svg" alt="Status: v0.2.2" />
+  <img src="https://img.shields.io/badge/status-v0.2.3-blue.svg" alt="Status: v0.2.3" />
   <img src="https://img.shields.io/badge/OPNsense-25%20%2F%2026-D94F00.svg" alt="OPNsense 25 / 26" />
   <img src="https://img.shields.io/badge/FreeBSD-14%20%2F%2015%20amd64-AB2B28.svg" alt="FreeBSD 14 / 15 amd64" />
   <img src="https://img.shields.io/badge/Rust%20daemon-pure%20Rust%20%2B%20ring-000000.svg" alt="Rust daemon" />
@@ -47,7 +47,7 @@ RouterChat puts a chat interface on the OPNsense firewall itself. An operator ca
 - **Mobile & responsive:** dynamic viewport sizing, safe-area insets, touch-sized controls, wrapped toolbars/plans/cards, full-width artifact drawer, non-zooming mobile inputs and stacked settings forms.
 - **Token savers, default on:** Antigravity-style caveman reply modes, compact tool-result budgets with artifact recovery, RTK-style JSON compaction, bounded conversation history with redacted compaction summary, and `/caveman` slash commands.
 
-> **Status:** v0.2.2 is a capable vertical slice and usable daily for inspection, diagnostics and reviewed changes across the implemented packs. It is **not yet** a complete replacement for every OPNsense feature: interface-assignment/DHCP-subnet/WLAN write flows, UniFi/Omada controller adapters, streaming provider transport, OAuth/IAM connectors, vector RAG knowledge base and crash-surviving auto-revert are tracked in the [roadmap](#roadmap). See [`docs/chat-product-review.md`](docs/chat-product-review.md) for the competitive feature review. OPNsense backup/revert and several endpoints are verified against core/plugin source but still need live firewall-VM validation before relying on them for management-plane rollback.
+> **Status:** v0.2.3 is a capable vertical slice and usable daily for inspection, diagnostics and reviewed changes across the implemented packs. It is **not yet** a complete replacement for every OPNsense feature: interface-assignment/DHCP-subnet/WLAN write flows, UniFi/Omada controller adapters, streaming provider transport, OAuth/IAM connectors, vector RAG knowledge base and crash-surviving auto-revert are tracked in the [roadmap](#roadmap). See [`docs/chat-product-review.md`](docs/chat-product-review.md) for the competitive feature review. OPNsense backup/revert and several endpoints are verified against core/plugin source but still need live firewall-VM validation before relying on them for management-plane rollback.
 
 ## Attachments, extensions & memory
 

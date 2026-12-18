@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3 - 2026-12-18
+
+### Fixes
+- **rc.d supervisor tracking and stop cleanup:** pass a dedicated supervisor
+  pidfile (`-P`) to `daemon(8)`, stop the supervisor/children and remove
+  pidfiles/sockets on stop, so restart leaves one daemon instance and the
+  root-only internal socket stays intact.
+
 ## 0.2.2 - 2026-12-18
 
 ### Fixes

@@ -33,6 +33,7 @@ load_rc_config $name
 : ${routerchat_proxy:=""}
 
 pidfile="/var/run/routerchat/routerchat.pid"
+supervisor_pidfile="/var/run/routerchat/routerchat-supervisor.pid"
 procname="/usr/local/opnsense/scripts/OPNsense/RouterChat/routerchatd"
 daemon_bin="/usr/sbin/daemon"
 
@@ -63,26 +64,41 @@ routerchat_start()
     # -S -T: route stdout/stderr to syslog as "routerchat". -u: drop to the
     # service user. -r -R 10: respawn on crash with a bounded delay so a
     # configuration error cannot fork-storm the firewall.
-    ${daemon_bin} -r -R 10 -S -T ${name} -p ${pidfile} -u routerchat \
+    ${daemon_bin} -r -R 10 -S -T ${name} -p ${pidfile} -P ${supervisor_pidfile} -u routerchat \
         ${procname} serve --config "${routerchat_config}" </dev/null >/dev/null 2>&1
 }
 
 routerchat_stop()
 {
     local pid cmd victims=""
-    for pid in $(pgrep -f 'routerchatd serve' 2>/dev/null || true); do
+    if [ -f "${supervisor_pidfile}" ]; then
+        pid=$(cat "${supervisor_pidfile}" 2>/dev/null || true)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            victims="$victims $pid"
+        fi
+    fi
+    for pid in $(pgrep -f 'routerchatd' 2>/dev/null || true); do
         cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
         case "$cmd" in
             *routerchatd*)
-                kill "$pid" 2>/dev/null || true
-                victims="$victims $pid" ;;
+                case " $victims " in
+                    *" $pid "*) ;;
+                    *)
+                        kill "$pid" 2>/dev/null || true
+                        victims="$victims $pid" ;;
+                esac ;;
         esac
     done
     if [ -f "${pidfile}" ]; then
         pid=$(cat "${pidfile}" 2>/dev/null || true)
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            kill "$pid" 2>/dev/null || true
-            victims="$victims $pid"
+            case " $victims " in
+                *" $pid "*) ;;
+                *)
+                    kill "$pid" 2>/dev/null || true
+                    victims="$victims $pid" ;;
+            esac
         fi
     fi
     if [ -n "$victims" ]; then
@@ -97,7 +113,8 @@ routerchat_stop()
 
 routerchat_stop_postcmd()
 {
-    rm -f "${pidfile}" >/dev/null 2>&1 || true
+    rm -f "${pidfile}" "${supervisor_pidfile}" >/dev/null 2>&1 || true
+    rm -f /var/run/routerchat/routerchat-internal.sock /var/run/routerchat/routerchat.sock >/dev/null 2>&1 || true
 }
 
 start_cmd="routerchat_start"

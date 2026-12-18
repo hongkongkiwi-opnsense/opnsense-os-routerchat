@@ -217,7 +217,7 @@
     </div>
     <div class="row-between">
       <a href="/" target="_top" style="color: inherit; text-decoration: none">← Back to OPNsense</a>
-      <span title="RouterChat daemon version">v0.2.2</span>
+      <span title="RouterChat daemon version">v0.2.3</span>
     </div>
   </div>
 </aside>
