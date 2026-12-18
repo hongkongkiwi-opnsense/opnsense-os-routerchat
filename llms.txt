@@ -3,7 +3,7 @@
 
 ## Quick Facts
 - **Repository:** https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat
-- **Version:** 0.2.1
+- **Version:** 0.2.2
 - **Package / Plugin:** `os-routerchat` (`PLUGIN_NAME=routerchat`)
 - **OPNsense Menu:** `Services → RouterChat` (`/ui/routerchat/`)
 - **PHP namespace:** `OPNsense\RouterChat`; model mount `//OPNsense/RouterChat`
@@ -15,7 +15,7 @@
 - **Safety:** Ask read-only vs Configure plan-only writes; approval hash; pre-write snapshot; sequential execution; rollback; high-risk typed hostname confirmation + auto-revert (`awaiting_confirmation` → keep/rollback, lock-serialized); secret placeholders encrypted vault purged after execution/snapshot failure; redaction (WireGuard privkey/psk, quoted values, Basic/Bearer, errors); audit log; scoped HMAC tokens; no shell/arbitrary API tool
 - **Token savers (default on):** caveman response style `off|lite|full|ultra` (default `lite`), compact tool results (8000 chars with artifact recovery), RTK-style null-elision JSON compaction, bounded history (120k chars / 24 messages); Settings + `/caveman`, `/help` commands
 - **OPNsense knowledge:** static source-verified brief/playbooks in system prompt; `system.inventory` compact installed-plugin/firmware/status summary; diagnostics/dns/dhcp/routing/vpn/nat read packs
-- **Implemented tools (v0.2.1):**
+- **Implemented tools (v0.2.2):**
   - Read: `system.status`, `system.inventory`, `firmware.info`, `firmware.status`, `services.list`, `interfaces.overview`, `interfaces.vlans.list`, `interfaces.assignment.list`, `firewall.rules.list`, `firewall.rule.get`, `firewall.aliases.list`, `firewall.port_forwards.list`, `firewall.source_nat.list`, `diagnostics.dns_reverse_lookup`, `diagnostics.arp_list`, `diagnostics.ndp_list`, `diagnostics.route_table`, `diagnostics.firewall_log`, `diagnostics.system_health_reports`, `diagnostics.system_health`, `dns.host_overrides.list`, `dhcp.kea_leases4.list`, `dhcp.kea_leases6.list`, `dhcp.isc_leases4.list`, `dhcp.kea_subnets4.list`, `dhcp.kea_reservations4.list`, `routing.static_routes.list`, `routing.gateway_status`, `wireguard.servers.list`, `wireguard.clients.list`
   - Write plans: `firewall.rule.create/toggle/delete`, `firewall.filter.apply`, `firewall.alias.create`, `interfaces.vlan.create`, `dns.host_override.create`, `routing.static_route.create`, `firewall.port_forward.create`, `dhcp.kea_reservation4.create`, `mcp.call_tool`
   - Read extensions/memory: `mcp.list_tools`, `skill.load`, `memory.search`

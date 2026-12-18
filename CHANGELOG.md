@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2 - 2026-12-18
+
+### Fixes
+- **rc.d command wiring:** wire `start_cmd`, `stop_cmd` and `stop_postcmd`
+  to the RouterChat rc.d functions so rc.subr can start/stop/restart the
+  daemon; add packaging regression checks for the wiring.
+
 ## 0.2.1 - 2026-12-18
 
 ### Fixes

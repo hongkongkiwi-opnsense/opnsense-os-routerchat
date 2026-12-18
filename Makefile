@@ -1,5 +1,5 @@
 PLUGIN_NAME=		routerchat
-PLUGIN_VERSION=		0.2.1
+PLUGIN_VERSION=		0.2.2
 PLUGIN_COMMENT=		ChatOps assistant for OPNsense: inspect, plan and apply router configuration with explicit approvals
 PLUGIN_MAINTAINER=	andy@starship.nexus
 PLUGIN_TIER=		3

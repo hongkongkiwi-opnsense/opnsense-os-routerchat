@@ -100,6 +100,8 @@ routerchat_stop_postcmd()
     rm -f "${pidfile}" >/dev/null 2>&1 || true
 }
 
-status_cmd="${procname} --version >/dev/null 2>&1 && test -f ${pidfile}"
+start_cmd="routerchat_start"
+stop_cmd="routerchat_stop"
+stop_postcmd="routerchat_stop_postcmd"
 
 run_rc_command "$1"

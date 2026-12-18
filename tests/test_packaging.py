@@ -98,7 +98,9 @@ def main():
 
     rc = read("src/usr/local/etc/rc.d/routerchat")
     for needle in ["-u routerchat", "ROUTERCHAT_OPNSENSE_URL", "ROUTERCHAT_OPNSENSE_API_KEY",
-                   "ROUTERCHAT_OPNSENSE_API_SECRET", "ROUTERCHAT_PROXY", "routerchatd", "serve --config"]:
+                   "ROUTERCHAT_OPNSENSE_API_SECRET", "ROUTERCHAT_PROXY", "routerchatd", "serve --config",
+                   'start_cmd="routerchat_start"', 'stop_cmd="routerchat_stop"',
+                   'stop_postcmd="routerchat_stop_postcmd"']:
         check(needle in rc, f"rc.d missing {needle}")
 
     lighttpd = read("src/usr/local/etc/lighttpd_webgui/conf.d/90-routerchat.conf")
