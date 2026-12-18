@@ -25,6 +25,6 @@
    your shell.
 7. Update `CHANGELOG.md` for user-visible changes and keep README/AGENTS/llms in
    sync when architecture or paths change.
-8. FreeBSD package builds run natively in the FreeBSD 14.2 CI VM; if you change
-   packaging, run `scripts/build-pkg.sh` there (or verify the staged `+MANIFEST`
-   and `plist` locally).
+8. FreeBSD package builds run natively in the FreeBSD 14.2 and 15.1 CI VMs; if
+   you change packaging, run `scripts/build-pkg.sh` there (or verify the staged
+   `+MANIFEST` and `plist` locally).

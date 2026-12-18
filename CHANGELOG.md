@@ -95,6 +95,10 @@ outbound proxy support, and cross-platform `.pkg` preparation.
   and Linux as well as FreeBSD; `tests/test_pkg_builder.py` validates the format.
 - CI installs `python3 zstd` on FreeBSD, uploads `.sha256` sidecars, and runs the
   new builder test; packaging/template tests cover proxy fields and builder.
+- CI builds FreeBSD 14.2 (`FreeBSD:14:amd64`) and FreeBSD 15.1
+  (`FreeBSD:15:amd64`) packages and publishes both in the `v*` release with
+  ABI-qualified filenames so the signed catalog can serve OPNsense 25.x and
+  26.7+ clients from the same plugin release.
 - README/AGENTS/llms updated with harness rationale (own Rust harness vs `fx`),
   OPNsense knowledge, tool pads, token savers, proxy, UI widgets and roadmap.
 - Version bumped to `0.2.0` (Makefile, Cargo, version JSON).

@@ -9,7 +9,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--2--Clause-blue.svg" alt="License: BSD-2-Clause" /></a>
   <img src="https://img.shields.io/badge/status-v0.2.0-blue.svg" alt="Status: v0.2.0" />
   <img src="https://img.shields.io/badge/OPNsense-25%20%2F%2026-D94F00.svg" alt="OPNsense 25 / 26" />
-  <img src="https://img.shields.io/badge/FreeBSD-14%20amd64-AB2B28.svg" alt="FreeBSD 14 amd64" />
+  <img src="https://img.shields.io/badge/FreeBSD-14%20%2F%2015%20amd64-AB2B28.svg" alt="FreeBSD 14 / 15 amd64" />
   <img src="https://img.shields.io/badge/Rust%20daemon-pure%20Rust%20%2B%20ring-000000.svg" alt="Rust daemon" />
 </p>
 
@@ -254,7 +254,7 @@ sh scripts/build-pkg.sh         # stages + builds os-routerchat-<version>.pkg (w
 sh scripts/deploy.sh root@<opnsense-ip>   # rsync-style tar deploy + reload
 ```
 
-`build-pkg.sh` uses `scripts/make_pkg.py` to emit the same zstd/ustar pkgng archive layout as `pkg create` (including `+COMPACT_MANIFEST`, `+MANIFEST`, BLAKE2b base32 file checksums, and install/deinstall scripts) so release packages can be prepared off-box. `dist/os-routerchat-<version>.pkg` and its `.sha256` sidecar are produced.
+`build-pkg.sh` uses `scripts/make_pkg.py` to emit the same zstd/ustar pkgng archive layout as `pkg create` (including `+COMPACT_MANIFEST`, `+MANIFEST`, BLAKE2b base32 file checksums, and install/deinstall scripts) so release packages can be prepared off-box. `dist/os-routerchat-<version>.pkg` and its `.sha256` sidecar are produced. CI builds both FreeBSD 14 and 15 ABIs (`FreeBSD:14:amd64` / `FreeBSD:15:amd64`) and publishes ABI-qualified assets like `os-routerchat-<version>-FreeBSD15.pkg` for the signed `opnsense-packages` catalog.
 
 On FreeBSD, `sudo pkg install os-routerchat-<version>.pkg` or `pkg add`. `scripts/install.sh` installs a source tarball that already contains a FreeBSD binary and `ui/build`; otherwise use the `.pkg`.
 

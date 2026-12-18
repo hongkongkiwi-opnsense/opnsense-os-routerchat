@@ -130,6 +130,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: [test-plugin, test-daemon, test-ui]
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        freebsd: ["14.2", "15.1"]
     steps:
       - name: Checkout repository (SHA-256)
         run: |
@@ -147,10 +151,10 @@ jobs:
           name: routerchat-ui-build
       - name: Unpack UI build
         run: mkdir -p ui && tar -xzf routerchat-ui.tgz -C ui
-      - name: Build on FreeBSD 14.2
+      - name: Build on FreeBSD ${{ matrix.freebsd }}
         uses: vmactions/freebsd-vm@v1
         with:
-          release: "14.2"
+          release: ${{ matrix.freebsd }}
           usesh: true
           prepare: |
             pkg install -y curl git ca_root_nss python3 zstd
@@ -160,15 +164,22 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
             sh ./scripts/build-freebsd.sh
             sh ./scripts/build-pkg.sh
+            VERSION="$(awk -F= '/^PLUGIN_VERSION/ {gsub(/[ \t]/, "", $2); print $2; exit}' Makefile)"
+            MAJOR="$(freebsd-version | cut -d. -f1)"
+            mv "dist/os-routerchat-${VERSION}.pkg" "dist/os-routerchat-${VERSION}-FreeBSD${MAJOR}.pkg"
+            rm -f "dist/os-routerchat-${VERSION}.pkg.sha256"
+            pkgfile="dist/os-routerchat-${VERSION}-FreeBSD${MAJOR}.pkg"
+            printf '%s  %s\n' "$(sha256 -q "$pkgfile")" "$(basename "$pkgfile")" > "${pkgfile}.sha256"
+            mv dist/routerchatd-freebsd-amd64 "dist/routerchatd-freebsd${MAJOR}-amd64"
             ls -lh dist/
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: os-routerchat-pkg
+          name: os-routerchat-pkg-${{ matrix.freebsd }}
           path: |
             dist/*.pkg
             dist/*.sha256
-            dist/routerchatd-freebsd-amd64
+            dist/routerchatd-freebsd*-amd64
           retention-days: 14
 
   release:
@@ -182,11 +193,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
+          merge-multiple: true
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/os-routerchat-pkg/*
+            artifacts/*.pkg
+            artifacts/*.sha256
+            artifacts/routerchatd-freebsd*-amd64
 
   notify:
     if: startsWith(github.ref, 'refs/tags/v')

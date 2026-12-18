@@ -48,6 +48,8 @@ def main() -> int:
         failures.append(f"legacy base32 checksum mismatch: {encoded}")
     if make_pkg.arch_for_abi("FreeBSD:14:amd64") != "freebsd:14:x86:64":
         failures.append("arch_for_abi amd64 mapping wrong")
+    if make_pkg.arch_for_abi("FreeBSD:15:amd64") != "freebsd:15:x86:64":
+        failures.append("arch_for_abi FreeBSD 15 mapping wrong")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = pathlib.Path(tmp)
