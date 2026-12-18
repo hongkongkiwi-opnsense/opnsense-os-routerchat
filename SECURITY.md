@@ -3,7 +3,7 @@
 ## Reporting a Vulnerability
 
 Please report security issues privately via GitHub Security Advisories at
-https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat/security/advisories.
+https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat/security/advisories.
 
 ## Security Model
 

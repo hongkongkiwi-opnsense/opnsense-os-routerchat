@@ -34,7 +34,7 @@ def main():
     check(cargo_version == version, "daemon Cargo.toml version != Makefile version")
 
     descr = read("pkg-descr")
-    check("WWW: https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat" in descr, "pkg-descr WWW missing")
+    check("WWW: https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat" in descr, "pkg-descr WWW missing")
     check("routerchat" in descr.lower(), "pkg-descr does not describe RouterChat")
 
     required = [

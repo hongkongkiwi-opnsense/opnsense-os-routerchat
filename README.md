@@ -5,7 +5,7 @@
 **On-router ChatOps assistant for OPNsense: inspect, explain and change firewall configuration through reviewed, reversible plans.**
 
 <p>
-  <a href="https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat/actions/workflows/ci.yml"><img src="https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
+  <a href="https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat/actions/workflows/ci.yml"><img src="https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--2--Clause-blue.svg" alt="License: BSD-2-Clause" /></a>
   <img src="https://img.shields.io/badge/status-v0.2.0-blue.svg" alt="Status: v0.2.0" />
   <img src="https://img.shields.io/badge/OPNsense-25%20%2F%2026-D94F00.svg" alt="OPNsense 25 / 26" />
@@ -232,7 +232,7 @@ Surveyed common chat/agent UI expectations against [`docs/chat-product-review.md
 Once a `v*` release exists:
 
 ```sh
-fetch -o /tmp/bootstrap.sh https://github.com/hongkongkiwi-opnsense/opnsense-packages/releases/latest/download/bootstrap.sh && sh /tmp/bootstrap.sh
+fetch -o /tmp/bootstrap.sh https://github.com/hongkongkiwi-selfhosted/opnsense-packages/releases/latest/download/bootstrap.sh && sh /tmp/bootstrap.sh
 pkg install os-routerchat
 ```
 
@@ -351,12 +351,12 @@ Endpoints and field names were checked against OPNsense core/plugin controllers 
 
 ## Related OPNsense Plugins
 
-Part of the [`hongkongkiwi-opnsense`](https://github.com/hongkongkiwi-opnsense) plugin collection:
+Part of the [`hongkongkiwi-selfhosted`](https://github.com/hongkongkiwi-selfhosted) plugin collection:
 
-- **[`opnsense-packages`](https://github.com/hongkongkiwi-opnsense/opnsense-packages)** — Unified signed FreeBSD/OPNsense `pkg` repository.
-- **[`os-authmonkey`](https://github.com/hongkongkiwi-opnsense/opnsense-os-authmonkey)** — Self-hosted identity provider, forward-auth SSO and OAuth 2.1 server for MCP clients.
-- **[`os-unifi-frontend`](https://github.com/hongkongkiwi-opnsense/opnsense-os-unifi-frontend)** — Manage an existing UniFi Network Application from OPNsense with an embedded console and MCP server.
-- **[`os-whatsapp-bridge`](https://github.com/hongkongkiwi-opnsense/opnsense-os-whatsapp-bridge)** — Always-on pure-Rust WhatsApp bridge with REST + SSE API.
+- **[`opnsense-packages`](https://github.com/hongkongkiwi-selfhosted/opnsense-packages)** — Unified signed FreeBSD/OPNsense `pkg` repository.
+- **[`os-authmonkey`](https://github.com/hongkongkiwi-selfhosted/opnsense-os-authmonkey)** — Self-hosted identity provider, forward-auth SSO and OAuth 2.1 server for MCP clients.
+- **[`os-unifi-frontend`](https://github.com/hongkongkiwi-selfhosted/opnsense-os-unifi-frontend)** — Manage an existing UniFi Network Application from OPNsense with an embedded console and MCP server.
+- **[`os-whatsapp-bridge`](https://github.com/hongkongkiwi-selfhosted/opnsense-os-whatsapp-bridge)** — Always-on pure-Rust WhatsApp bridge with REST + SSE API.
 
 ## Contributing
 

@@ -6,4 +6,4 @@ configuration snapshots, verification and rollback. Supports multiple LLM
 providers, optional Jev fast decisions, rich diagram/widget artifacts,
 default-on token savers, outbound proxying, optional speech input/output, and
 explicit approval before anything is applied.
-WWW: https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat
+WWW: https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat

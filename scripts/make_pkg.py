@@ -28,7 +28,7 @@ except Exception:  # Python < 3.14
 NAME = "os-routerchat"
 ORIGIN = "www/os-routerchat"
 COMMENT = "RouterChat: ChatOps assistant for OPNsense with reviewed, reversible change plans"
-WWW = "https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat"
+WWW = "https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat"
 MAINTAINER = "andy@starship.nexus"
 DESC = (
     "On-router OPNsense chat operations assistant: inspect, explain and apply router "

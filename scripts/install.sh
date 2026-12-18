@@ -4,7 +4,7 @@
 # opnsense-packages or scripts/build-pkg.sh. This script is for development
 # checkouts that already contain dist/routerchatd-freebsd-amd64 and ui/build.
 set -eu
-REPO_URL="${ROUTERCHAT_REPO_URL:-https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat}"
+REPO_URL="${ROUTERCHAT_REPO_URL:-https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat}"
 BRANCH="${ROUTERCHAT_BRANCH:-main}"
 TMPDIR="$(mktemp -d /tmp/routerchat-plugin-install.XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT

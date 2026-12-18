@@ -2,7 +2,7 @@
 > On-router ChatOps assistant for OPNsense: chat UI + Rust daemon + safe plan engine for reviewed, reversible firewall/interface changes, with rich diagram/widget artifacts, default-on token savers and outbound proxy support.
 
 ## Quick Facts
-- **Repository:** https://github.com/hongkongkiwi-opnsense/opnsense-os-routerchat
+- **Repository:** https://github.com/hongkongkiwi-selfhosted/opnsense-os-routerchat
 - **Version:** 0.2.0
 - **Package / Plugin:** `os-routerchat` (`PLUGIN_NAME=routerchat`)
 - **OPNsense Menu:** `Services → RouterChat` (`/ui/routerchat/`)
