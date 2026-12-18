@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 - 2026-12-18
+
+### Fixes
+- **RouterChat service template fixed:** `routerchat_rc.conf.d` now reads
+  OPNsense's top-level `system.hostname` / `system.domain` values instead of
+  the absent `OPNsense.system` path. Template reload now renders
+  `/etc/rc.conf.d/routerchat` and the daemon starts after package install.
+- **FreeBSD 14/15 packages and catalogs:** CI builds both ABI packages and the
+  official `opnsense-packages` source publishes per-ABI signed catalogs
+  (`pkg-catalog` for FreeBSD 14 and `pkg-catalog-15` for FreeBSD 15).
+
 ## 0.2.0 - 2026-12-17
 
 Review, hardening and feature pass: broader OPNsense packs, OPNsense knowledge

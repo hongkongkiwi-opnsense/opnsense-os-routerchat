@@ -15,8 +15,8 @@ except Exception as exc:  # pragma: no cover
 
 def context(enabled="1", url="", ca_cert="", allow_http="0", proxy="", hostname="fw-test", domain="example.lan"):
     return {
+        "system": {"hostname": hostname, "domain": domain},
         "OPNsense": {
-            "system": {"hostname": hostname, "domain": domain},
             "RouterChat": {
                 "general": {
                     "enabled": enabled,
@@ -30,7 +30,7 @@ def context(enabled="1", url="", ca_cert="", allow_http="0", proxy="", hostname=
                     "auto_revert_secs": "90",
                 }
             },
-        }
+        },
     }
 
 
@@ -64,7 +64,7 @@ def main():
     check("proxy" not in cfg_text, "outbound proxy belongs in root-only rc.conf.d, not daemon config")
 
     # Config template still parses with default/missing values.
-    partial_ctx = {"OPNsense": {"system": {"hostname": "fw", "domain": ""}, "RouterChat": {"general": {}}}}
+    partial_ctx = {"system": {"hostname": "fw", "domain": ""}, "OPNsense": {"RouterChat": {"general": {}}}}
     cfg_default = tomllib.loads(render("routerchat_config.toml", partial_ctx))
     check(cfg_default["server"]["token_ttl_secs"] == 3600, "token_ttl default not applied")
     check(cfg_default["limits"]["auto_revert_secs"] == 120, "auto_revert default not applied")
